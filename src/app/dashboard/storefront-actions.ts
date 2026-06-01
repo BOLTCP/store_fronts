@@ -1,0 +1,496 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { createClient } from '@/lib/supabase/server'
+import type { Database } from '@/types/supabase'
+
+type ListingStatus = Database['public']['Enums']['listing_status']
+type ListingCondition = Database['public']['Enums']['listing_condition']
+
+export type CurrentStorefront = {
+  uuid: string
+  store_name: string | null
+  business_name: string | null
+  contact: string | null
+  thumbnail_url: string | null
+  membership_type: string | null
+  role_key: string | null
+}
+
+export type PimGrant = {
+  uuid: string
+  category_path: string | null
+  can_create_products: boolean
+  can_extend_categories: boolean
+  can_use_custom_specs: boolean
+  can_manage_brands: boolean
+  can_export_products: boolean
+  requires_moderation: boolean
+  max_products: number | null
+  is_active: boolean
+}
+
+export type MyListing = {
+  listing_uuid: string
+  product_uuid: string
+  name: string
+  sku: string | null
+  thumbnail_url: string | null
+  category_path_string: string | null
+  brand_name: string | null
+  price: number
+  discount_price: number | null
+  currency: string
+  stock_quantity: number
+  status: ListingStatus
+  condition: ListingCondition
+  sold_count: number
+  moderation_status: string
+  created_at: string
+}
+
+/** Resolve the storefront the signed-in user belongs to (+ their role). */
+export async function getCurrentStorefront(): Promise<CurrentStorefront | null> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return null
+
+  const { data: member } = await supabase
+    .from('storefront_members')
+    .select('role_key, storefront_uuid, store_front:storefront_uuid (uuid, store_name, business_name, contact, thumbnail_url, membership_type)')
+    .eq('user_uuid', user.id)
+    .eq('is_active', true)
+    .maybeSingle()
+
+  if (!member?.store_front) return null
+  // store_front may come back as object (single FK)
+  const sf = Array.isArray(member.store_front) ? member.store_front[0] : member.store_front
+  if (!sf) return null
+
+  return {
+    uuid: sf.uuid,
+    store_name: sf.store_name,
+    business_name: sf.business_name,
+    contact: sf.contact,
+    thumbnail_url: sf.thumbnail_url,
+    membership_type: sf.membership_type as string | null,
+    role_key: member.role_key,
+  }
+}
+
+/** Active PIM governance grants the platform has given this storefront. */
+export async function fetchMyGrants(): Promise<PimGrant[]> {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) return []
+
+  const { data } = await supabase
+    .from('storefront_pim_grants')
+    .select('*')
+    .eq('storefront_uuid', sf.uuid)
+    .eq('is_active', true)
+
+  return (data ?? []).map(g => ({
+    uuid: g.uuid,
+    category_path: (g.category_path as string | null) ?? null,
+    can_create_products: g.can_create_products,
+    can_extend_categories: g.can_extend_categories,
+    can_use_custom_specs: g.can_use_custom_specs,
+    can_manage_brands: g.can_manage_brands,
+    can_export_products: g.can_export_products,
+    requires_moderation: g.requires_moderation,
+    max_products: g.max_products,
+    is_active: g.is_active,
+  }))
+}
+
+/** All listings owned by the current storefront, joined with their canonical product. */
+export async function fetchMyListings(): Promise<MyListing[]> {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) return []
+
+  const { data, error } = await supabase
+    .from('listings')
+    .select(`
+      uuid, product_uuid, price, discount_price, currency, stock_quantity,
+      status, condition, sold_count, created_at,
+      products!inner (
+        name, sku, thumbnail_url, category_path_string, moderation_status,
+        brands ( brand_name )
+      )
+    `)
+    .eq('storefront_uuid', sf.uuid)
+    .order('created_at', { ascending: false })
+
+  if (error) throw new Error(error.message)
+
+  return (data ?? []).map((l) => {
+    const p = Array.isArray(l.products) ? l.products[0] : l.products
+    const brand = p?.brands ? (Array.isArray(p.brands) ? p.brands[0] : p.brands) : null
+    return {
+      listing_uuid: l.uuid,
+      product_uuid: l.product_uuid,
+      name: p?.name ?? '—',
+      sku: p?.sku ?? null,
+      thumbnail_url: p?.thumbnail_url ?? null,
+      category_path_string: p?.category_path_string ?? null,
+      brand_name: brand?.brand_name ?? null,
+      price: Number(l.price),
+      discount_price: l.discount_price != null ? Number(l.discount_price) : null,
+      currency: l.currency,
+      stock_quantity: l.stock_quantity,
+      status: l.status,
+      condition: l.condition,
+      sold_count: l.sold_count,
+      moderation_status: (p?.moderation_status as string) ?? 'approved',
+      created_at: l.created_at,
+    }
+  })
+}
+
+function slugify(name: string): string {
+  return (
+    name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) ||
+    'item'
+  ) + '-' + Math.random().toString(36).slice(2, 7)
+}
+
+/**
+ * Add a product to the storefront's catalogue.
+ * If `existing_product_uuid` is provided, we just create a new listing (offer) on a
+ * canonical product (comparator case). Otherwise we author a new canonical product
+ * (gated by RLS + governance grant) and create the listing.
+ */
+export async function createListing(formData: FormData) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const existingProductUuid = (formData.get('existing_product_uuid') as string) || null
+  const name = (formData.get('name') as string) || ''
+  const category_uuid = (formData.get('category_uuid') as string) || null
+  const brand_uuid = (formData.get('brand_uuid') as string) || null
+  const price = parseFloat(formData.get('price') as string)
+  const discount_raw = formData.get('discount_price') as string | null
+  const discount_price = discount_raw ? parseFloat(discount_raw) : null
+  const currency = (formData.get('currency') as string) || 'MNT'
+  const stock_quantity = parseInt(formData.get('stock_quantity') as string) || 0
+  const condition = ((formData.get('condition') as string) || 'new') as ListingCondition
+  const description = (formData.get('description') as string) || null
+  const warranty_raw = formData.get('warranty_months') as string | null
+  const warranty_months = warranty_raw ? parseInt(warranty_raw) : null
+
+  if (!Number.isFinite(price) || price < 0) throw new Error('Valid price required')
+
+  let productUuid = existingProductUuid
+
+  // Author a new canonical product when listing something not yet in the catalogue
+  if (!productUuid) {
+    if (!name) throw new Error('Product name required')
+    if (!category_uuid) throw new Error('Category required')
+
+    const { data: cat } = await supabase
+      .from('categories')
+      .select('path, path_string')
+      .eq('uuid', category_uuid)
+      .single()
+
+    const newProductUuid = crypto.randomUUID()
+    const { error: prodErr } = await supabase
+      .from('products')
+      .insert({
+        uuid: newProductUuid,
+        name,
+        slug: slugify(name),
+        base_price: price,
+        discount_price,
+        currency_text: currency,
+        stock_quantity,
+        brand_uuid,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        category_path: (cat?.path as any) ?? null,
+        category_path_string: cat?.path_string ?? null,
+        description,
+        created_by_entity_type: 'store_front',
+        created_by_storefront_uuid: sf.uuid,
+      })
+    if (prodErr) throw new Error(prodErr.message)
+    productUuid = newProductUuid
+  }
+
+  const { data: listing, error: listErr } = await supabase
+    .from('listings')
+    .insert({
+      product_uuid: productUuid,
+      entity_type: 'store_front',
+      storefront_uuid: sf.uuid,
+      price,
+      discount_price,
+      currency,
+      stock_quantity,
+      condition,
+      description,
+      warranty_months,
+      status: 'active',
+    })
+    .select('uuid')
+    .single()
+
+  if (listErr) throw new Error(listErr.message)
+
+  revalidatePath('/dashboard')
+  return listing
+}
+
+export async function updateListing(formData: FormData) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const uuid = formData.get('uuid') as string
+  if (!uuid) throw new Error('Listing uuid required')
+
+  const patch: Database['public']['Tables']['listings']['Update'] = {}
+  if (formData.get('price') != null) patch.price = parseFloat(formData.get('price') as string)
+  if (formData.get('discount_price') != null) {
+    const d = formData.get('discount_price') as string
+    patch.discount_price = d ? parseFloat(d) : null
+  }
+  if (formData.get('stock_quantity') != null) patch.stock_quantity = parseInt(formData.get('stock_quantity') as string) || 0
+  if (formData.get('status') != null) patch.status = formData.get('status') as ListingStatus
+  if (formData.get('condition') != null) patch.condition = formData.get('condition') as ListingCondition
+  if (formData.get('description') != null) patch.description = (formData.get('description') as string) || null
+
+  const { error } = await supabase
+    .from('listings')
+    .update(patch)
+    .eq('uuid', uuid)
+    .eq('storefront_uuid', sf.uuid)
+
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+export async function setListingStatus(uuid: string, status: ListingStatus) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const { error } = await supabase
+    .from('listings')
+    .update({ status })
+    .eq('uuid', uuid)
+    .eq('storefront_uuid', sf.uuid)
+
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+export async function deleteListing(uuid: string) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const { error } = await supabase
+    .from('listings')
+    .delete()
+    .eq('uuid', uuid)
+    .eq('storefront_uuid', sf.uuid)
+
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+/** Orders that contain at least one item sold by this storefront. */
+export async function fetchMyOrders() {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) return []
+
+  const { data, error } = await supabase
+    .from('order_items')
+    .select(`
+      uuid, order_uuid, quantity, unit_price, line_total, snapshot_name, snapshot_thumbnail_url, created_at,
+      orders ( uuid, status, grand_total, currency, created_at, user_uuid )
+    `)
+    .eq('seller_storefront_uuid', sf.uuid)
+    .order('created_at', { ascending: false })
+
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+/** Deliveries routed through the central platform module for this storefront's sales. */
+export async function fetchMyDeliveries() {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) return []
+
+  const { data, error } = await supabase
+    .from('deliveries')
+    .select('uuid, order_uuid, status, tracking_number, recipient_name, recipient_phone, fee, scheduled_for, delivered_at, created_at')
+    .eq('seller_storefront_uuid', sf.uuid)
+    .order('created_at', { ascending: false })
+
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+/** Bird's-eye stats for the storefront dashboard home. */
+export async function fetchStorefrontStats() {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) {
+    return { listings: 0, active: 0, outOfStock: 0, lowStock: 0, orders: 0, revenue: 0, pendingDeliveries: 0 }
+  }
+
+  const [listingsRes, itemsRes, deliveriesRes] = await Promise.all([
+    supabase.from('listings').select('status, stock_quantity').eq('storefront_uuid', sf.uuid),
+    supabase.from('order_items').select('line_total').eq('seller_storefront_uuid', sf.uuid),
+    supabase.from('deliveries').select('status').eq('seller_storefront_uuid', sf.uuid),
+  ])
+
+  const listings = listingsRes.data ?? []
+  const items = itemsRes.data ?? []
+  const deliveries = deliveriesRes.data ?? []
+
+  return {
+    listings: listings.length,
+    active: listings.filter(l => l.status === 'active').length,
+    outOfStock: listings.filter(l => l.stock_quantity === 0).length,
+    lowStock: listings.filter(l => l.stock_quantity > 0 && l.stock_quantity <= 5).length,
+    orders: items.length,
+    revenue: items.reduce((s, i) => s + Number(i.line_total || 0), 0),
+    pendingDeliveries: deliveries.filter(d => d.status !== 'delivered' && d.status !== 'cancelled' && d.status !== 'returned').length,
+  }
+}
+
+/** Category tree the storefront can use: platform catalogue + its own extensions. */
+export async function fetchCategoryTree() {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('categories')
+    .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, created_by_storefront_uuid, spec_schema')
+    .eq('is_active', true)
+    .order('path_string', { ascending: true })
+
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+export type StaffMember = {
+  uuid: string
+  user_uuid: string | null
+  role_key: string | null
+  is_active: boolean
+  created_at: string | null
+  name: string | null
+  login_name: string | null
+}
+
+/** Staff (members) of the current storefront. */
+export async function fetchStaff(): Promise<StaffMember[]> {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) return []
+
+  const { data: members } = await supabase
+    .from('storefront_members')
+    .select('uuid, user_uuid, role_key, is_active, created_at')
+    .eq('storefront_uuid', sf.uuid)
+    .order('created_at', { ascending: true })
+
+  const rows = members ?? []
+  const ids = rows.map(m => m.user_uuid).filter(Boolean) as string[]
+  let profiles: Record<string, { name: string | null; login_name: string }> = {}
+  if (ids.length) {
+    const { data: profs } = await supabase
+      .from('profiles')
+      .select('uuid, name, login_name')
+      .in('uuid', ids)
+    profiles = Object.fromEntries((profs ?? []).map(p => [p.uuid, { name: p.name, login_name: p.login_name }]))
+  }
+
+  return rows.map(m => ({
+    uuid: m.uuid,
+    user_uuid: m.user_uuid,
+    role_key: m.role_key,
+    is_active: m.is_active ?? true,
+    created_at: m.created_at,
+    name: m.user_uuid ? (profiles[m.user_uuid]?.name ?? null) : null,
+    login_name: m.user_uuid ? (profiles[m.user_uuid]?.login_name ?? null) : null,
+  }))
+}
+
+export async function setStaffActive(uuid: string, isActive: boolean) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+  const { error } = await supabase
+    .from('storefront_members')
+    .update({ is_active: isActive })
+    .eq('uuid', uuid)
+    .eq('storefront_uuid', sf.uuid)
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+/** Update the public-facing storefront profile. */
+export async function updateStorefrontProfile(formData: FormData) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const patch: Database['public']['Tables']['store_front']['Update'] = {}
+  if (formData.get('store_name') != null) patch.store_name = (formData.get('store_name') as string) || null
+  if (formData.get('business_name') != null) patch.business_name = (formData.get('business_name') as string) || null
+  if (formData.get('contact') != null) patch.contact = (formData.get('contact') as string) || null
+  if (formData.get('thumbnail_url') != null) patch.thumbnail_url = (formData.get('thumbnail_url') as string) || null
+
+  const { error } = await supabase
+    .from('store_front')
+    .update(patch)
+    .eq('uuid', sf.uuid)
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+/** Extend the platform catalogue under a granted subtree (PIM inheritance). */
+export async function extendCategory(formData: FormData) {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const cat_name = formData.get('cat_name') as string
+  const parent_uuid = formData.get('parent_uuid') as string
+  const slugLeaf = (formData.get('slug') as string) || slugify(cat_name)
+
+  if (!cat_name || !parent_uuid) throw new Error('Name and parent required')
+
+  const { data: parent } = await supabase
+    .from('categories')
+    .select('path, path_string, level')
+    .eq('uuid', parent_uuid)
+    .single()
+  if (!parent?.path) throw new Error('Parent category not found')
+
+  const path = `${parent.path as string}.${slugLeaf}`
+  const path_string = parent.path_string ? `${parent.path_string}.${cat_name}` : cat_name
+
+  const { error } = await supabase
+    .from('categories')
+    .insert({
+      cat_name,
+      slug: path.replace(/\./g, '-'),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      path: path as any,
+      path_string,
+      level: (parent.level ?? 0) + 1,
+      is_platform: false,
+      created_by_storefront_uuid: sf.uuid,
+    })
+
+  if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}

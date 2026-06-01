@@ -1,145 +1,165 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useMemo, useState, useTransition } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select"
+import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose,
 } from "@/components/ui/dialog"
-import { Package, Plus, Search, Eye, EyeOff, Trash2, Pencil } from "lucide-react"
+import { Package, Plus, Search, Eye, EyeOff, Trash2, Loader2, AlertCircle } from "lucide-react"
+import {
+  fetchMyListings, createListing, setListingStatus, deleteListing,
+  fetchCategoryTree, fetchMyGrants,
+  type MyListing, type PimGrant,
+} from "../storefront-actions"
 
-type ProductStatus = "draft" | "pending_review" | "published" | "archived"
+type StatusFilter = "all" | "active" | "draft" | "out_of_stock" | "archived"
 
-interface Product {
-  id: string
-  name: string
-  category: string
-  price: number
-  stock: number
-  status: ProductStatus
-  sku: string
+const STATUS_STYLES: Record<string, string> = {
+  active:       "bg-emerald-100 text-emerald-700",
+  draft:        "bg-slate-100 text-slate-600",
+  out_of_stock: "bg-rose-100 text-rose-700",
+  archived:     "bg-gray-100 text-gray-500",
+  suspended:    "bg-amber-100 text-amber-700",
+}
+const STATUS_LABELS: Record<string, string> = {
+  active: "Active", draft: "Draft", out_of_stock: "Out of stock", archived: "Archived", suspended: "Suspended",
 }
 
-const MOCK_PRODUCTS: Product[] = [
-  { id: "p1", name: "Samsung Galaxy A15 128GB",   category: "Smartphones",    price: 890000,  stock: 12, status: "published",     sku: "SAM-A15-128" },
-  { id: "p2", name: "Xiaomi Redmi Note 13 Pro",   category: "Smartphones",    price: 1250000, stock: 0,  status: "published",     sku: "XIA-RN13P" },
-  { id: "p3", name: "USB-C Fast Charger 65W",     category: "Accessories",    price: 45000,   stock: 48, status: "published",     sku: "USB-C-65W" },
-  { id: "p4", name: "Wireless Earbuds Pro X",     category: "Audio",          price: 180000,  stock: 7,  status: "published",     sku: "WEP-X-BLK" },
-  { id: "p5", name: "Phone Case Premium Leather", category: "Accessories",    price: 35000,   stock: 30, status: "draft",         sku: "PHC-LEATH" },
-  { id: "p6", name: "Laptop Stand Aluminum",      category: "Desk Acc.",      price: 75000,   stock: 15, status: "pending_review",sku: "LS-ALU-SLV" },
-  { id: "p7", name: "Old Model Phone Cover (S9)", category: "Accessories",    price: 15000,   stock: 100,status: "archived",      sku: "OLD-S9-CVR" },
-]
-
-const STATUS_STYLES: Record<ProductStatus, string> = {
-  draft:          "bg-slate-100 text-slate-600",
-  pending_review: "bg-amber-100 text-amber-700",
-  published:      "bg-emerald-100 text-emerald-700",
-  archived:       "bg-gray-100 text-gray-500",
-}
-const STATUS_LABELS: Record<ProductStatus, string> = {
-  draft:          "Draft",
-  pending_review: "Pending Review",
-  published:      "Published",
-  archived:       "Archived",
+type Cat = {
+  uuid: string; cat_name: string | null; path_string: string | null
+  level: number | null; is_platform: boolean
 }
 
-const STATUS_KEYS: Array<ProductStatus | "all"> = ["all", "published", "draft", "pending_review", "archived"]
-const STATUS_PILL: Record<string, string> = {
-  all:            "bg-slate-100 text-slate-700",
-  published:      "bg-emerald-100 text-emerald-700",
-  draft:          "bg-slate-100 text-slate-600",
-  pending_review: "bg-amber-100 text-amber-700",
-  archived:       "bg-gray-100 text-gray-500",
-}
+const fmt = (n: number, c = "MNT") => `${c === "MNT" ? "₮" : ""}${n.toLocaleString()}`
 
 export function MyProductsSection() {
-  const [products, setProducts] = useState<Product[]>(MOCK_PRODUCTS)
+  const [listings, setListings] = useState<MyListing[]>([])
+  const [cats, setCats] = useState<Cat[]>([])
+  const [grants, setGrants] = useState<PimGrant[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState("")
-  const [statusFilter, setStatusFilter] = useState<ProductStatus | "all">("all")
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
   const [createOpen, setCreateOpen] = useState(false)
-  const [newName, setNewName] = useState("")
-  const [newCategory, setNewCategory] = useState("")
-  const [newPrice, setNewPrice] = useState("")
-  const [newStock, setNewStock] = useState("")
+  const [pending, startTransition] = useTransition()
 
-  const filtered = products.filter(p =>
+  // create form
+  const [fName, setFName] = useState("")
+  const [fCategory, setFCategory] = useState("")
+  const [fPrice, setFPrice] = useState("")
+  const [fDiscount, setFDiscount] = useState("")
+  const [fStock, setFStock] = useState("")
+  const [fCondition, setFCondition] = useState("new")
+  const [fDescription, setFDescription] = useState("")
+  const [formErr, setFormErr] = useState<string | null>(null)
+
+  const canCreate = grants.some(g => g.can_create_products)
+
+  async function reload() {
+    setLoading(true); setError(null)
+    try {
+      const [l, c, g] = await Promise.all([fetchMyListings(), fetchCategoryTree(), fetchMyGrants()])
+      setListings(l)
+      setCats(c as Cat[])
+      setGrants(g)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load products")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { reload() }, [])
+
+  const filtered = useMemo(() => listings.filter(p =>
     (statusFilter === "all" || p.status === statusFilter) &&
     (p.name.toLowerCase().includes(search.toLowerCase()) ||
-     p.sku.toLowerCase().includes(search.toLowerCase()) ||
-     p.category.toLowerCase().includes(search.toLowerCase()))
-  )
+      (p.sku ?? "").toLowerCase().includes(search.toLowerCase()) ||
+      (p.category_path_string ?? "").toLowerCase().includes(search.toLowerCase()))
+  ), [listings, statusFilter, search])
 
-  const counts: Record<string, number> = {
-    all:            products.length,
-    published:      products.filter(p => p.status === "published").length,
-    draft:          products.filter(p => p.status === "draft").length,
-    pending_review: products.filter(p => p.status === "pending_review").length,
-    archived:       products.filter(p => p.status === "archived").length,
-  }
+  const counts = useMemo(() => ({
+    all: listings.length,
+    active: listings.filter(p => p.status === "active").length,
+    draft: listings.filter(p => p.status === "draft").length,
+    out_of_stock: listings.filter(p => p.status === "out_of_stock" || p.stock_quantity === 0).length,
+    archived: listings.filter(p => p.status === "archived").length,
+  }), [listings])
 
-  const togglePublish = (id: string) =>
-    setProducts(prev => prev.map(p =>
-      p.id === id ? { ...p, status: p.status === "published" ? "draft" : "published" } : p
-    ))
-
-  const toggleSelect = (id: string) =>
-    setSelected(prev => {
-      const next = new Set(prev)
-      next.has(id) ? next.delete(id) : next.add(id)
-      return next
+  const togglePublish = (l: MyListing) =>
+    startTransition(async () => {
+      await setListingStatus(l.listing_uuid, l.status === "active" ? "draft" : "active")
+      await reload()
     })
 
-  const bulkPublish = () => {
-    setProducts(prev => prev.map(p =>
-      selected.has(p.id) && p.status === "draft" ? { ...p, status: "published" } : p
-    ))
-    setSelected(new Set())
+  const remove = (l: MyListing) =>
+    startTransition(async () => {
+      await deleteListing(l.listing_uuid)
+      await reload()
+    })
+
+  const submitCreate = () => {
+    setFormErr(null)
+    if (!fName || !fCategory || !fPrice) { setFormErr("Name, category and price are required."); return }
+    const fd = new FormData()
+    fd.set("name", fName)
+    fd.set("category_uuid", fCategory)
+    fd.set("price", fPrice)
+    if (fDiscount) fd.set("discount_price", fDiscount)
+    fd.set("stock_quantity", fStock || "0")
+    fd.set("condition", fCondition)
+    if (fDescription) fd.set("description", fDescription)
+    startTransition(async () => {
+      try {
+        await createListing(fd)
+        setCreateOpen(false)
+        setFName(""); setFCategory(""); setFPrice(""); setFDiscount(""); setFStock(""); setFCondition("new"); setFDescription("")
+        await reload()
+      } catch (e) {
+        setFormErr(e instanceof Error ? e.message : "Failed to create product")
+      }
+    })
   }
 
-  const bulkUnpublish = () => {
-    setProducts(prev => prev.map(p =>
-      selected.has(p.id) && p.status === "published" ? { ...p, status: "draft" } : p
-    ))
-    setSelected(new Set())
-  }
-
-  const handleCreate = () => {
-    if (!newName || !newCategory || !newPrice) return
-    const newProduct: Product = {
-      id: `p${Date.now()}`,
-      name: newName,
-      category: newCategory,
-      price: parseInt(newPrice),
-      stock: parseInt(newStock) || 0,
-      status: "draft",
-      sku: newName.toUpperCase().replace(/\s+/g, "-").slice(0, 14),
-    }
-    setProducts(prev => [newProduct, ...prev])
-    setCreateOpen(false)
-    setNewName(""); setNewCategory(""); setNewPrice(""); setNewStock("")
-  }
+  const STATUS_KEYS: StatusFilter[] = ["all", "active", "draft", "out_of_stock", "archived"]
 
   return (
     <div className="space-y-4">
-      {/* ── Status filter pills ── */}
+      {error && (
+        <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+          <AlertCircle className="h-4 w-4" /> {error}
+        </div>
+      )}
+
+      {!loading && !canCreate && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          Your storefront has not been granted catalogue create permission yet. Ask the platform admin to enable a PIM grant.
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-2">
         {STATUS_KEYS.map(key => (
           <button
             key={key}
             onClick={() => setStatusFilter(key)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${STATUS_PILL[key]} ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${STATUS_STYLES[key] ?? "bg-slate-100 text-slate-700"} ${
               statusFilter === key ? "ring-2 ring-offset-1 ring-current opacity-100" : "opacity-60 hover:opacity-90"
             }`}
           >
-            {STATUS_LABELS[key as ProductStatus] ?? "All"}
-            <span className="font-bold">{counts[key]}</span>
+            {STATUS_LABELS[key] ?? "All"}
+            <span className="font-bold">{counts[key as keyof typeof counts]}</span>
           </button>
         ))}
       </div>
@@ -147,21 +167,9 @@ export function MyProductsSection() {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between pb-3">
           <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
-            <Package className="h-4 w-4 text-indigo-500" />
-            Products
+            <Package className="h-4 w-4 text-indigo-500" /> My Listings
           </CardTitle>
           <div className="flex items-center gap-2 flex-wrap justify-end">
-            {selected.size > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-500 font-medium">{selected.size} selected</span>
-                <Button size="sm" variant="outline" className="h-7 text-xs text-emerald-700 border-emerald-200 hover:bg-emerald-50" onClick={bulkPublish}>
-                  Publish
-                </Button>
-                <Button size="sm" variant="outline" className="h-7 text-xs text-slate-600 border-slate-200 hover:bg-slate-50" onClick={bulkUnpublish}>
-                  Unpublish
-                </Button>
-              </div>
-            )}
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
@@ -173,6 +181,7 @@ export function MyProductsSection() {
             </div>
             <Button
               size="sm"
+              disabled={!canCreate}
               onClick={() => setCreateOpen(true)}
               className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600 shadow-md shadow-indigo-200"
             >
@@ -184,82 +193,79 @@ export function MyProductsSection() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-8">
-                  <input
-                    type="checkbox"
-                    className="rounded"
-                    onChange={e => setSelected(e.target.checked ? new Set(filtered.map(p => p.id)) : new Set())}
-                  />
-                </TableHead>
                 <TableHead>Product</TableHead>
                 <TableHead>Category</TableHead>
                 <TableHead className="text-right">Price</TableHead>
                 <TableHead className="text-center">Stock</TableHead>
+                <TableHead className="text-center">Sold</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.length === 0 && (
+              {loading && (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center text-muted-foreground h-24">
+                    <Loader2 className="h-5 w-5 animate-spin inline mr-2" /> Loading…
+                  </TableCell>
+                </TableRow>
+              )}
+              {!loading && filtered.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={7} className="text-center text-muted-foreground h-24">
                     No products found.
                   </TableCell>
                 </TableRow>
               )}
-              {filtered.map(p => (
-                <TableRow key={p.id} className={selected.has(p.id) ? "bg-indigo-50/60" : ""}>
-                  <TableCell>
-                    <input
-                      type="checkbox"
-                      className="rounded"
-                      checked={selected.has(p.id)}
-                      onChange={() => toggleSelect(p.id)}
-                    />
-                  </TableCell>
+              {!loading && filtered.map(p => (
+                <TableRow key={p.listing_uuid}>
                   <TableCell>
                     <div className="flex items-center gap-2.5">
-                      <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center shrink-0">
-                        <Package className="h-3.5 w-3.5 text-slate-400" />
+                      <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center shrink-0 overflow-hidden">
+                        {p.thumbnail_url
+                          ? <img src={p.thumbnail_url} alt="" className="h-full w-full object-cover" />
+                          : <Package className="h-3.5 w-3.5 text-slate-400" />}
                       </div>
                       <div>
                         <p className="text-sm font-medium leading-tight text-slate-800">{p.name}</p>
-                        <p className="text-[11px] text-muted-foreground font-mono mt-0.5">{p.sku}</p>
+                        <p className="text-[11px] text-muted-foreground font-mono mt-0.5">{p.sku ?? "—"}</p>
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{p.category}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{p.category_path_string ?? "—"}</TableCell>
                   <TableCell className="text-right text-sm font-semibold text-slate-700">
-                    ₮{p.price.toLocaleString()}
+                    {p.discount_price != null
+                      ? <span><span className="line-through text-slate-400 mr-1 text-xs">{fmt(p.price, p.currency)}</span>{fmt(p.discount_price, p.currency)}</span>
+                      : fmt(p.price, p.currency)}
                   </TableCell>
                   <TableCell className="text-center">
-                    <span className={`text-sm font-bold ${
-                      p.stock === 0 ? "text-rose-600" : p.stock <= 5 ? "text-amber-600" : "text-slate-700"
-                    }`}>
-                      {p.stock}
+                    <span className={`text-sm font-bold ${p.stock_quantity === 0 ? "text-rose-600" : p.stock_quantity <= 5 ? "text-amber-600" : "text-slate-700"}`}>
+                      {p.stock_quantity}
                     </span>
                   </TableCell>
+                  <TableCell className="text-center text-sm text-slate-600">{p.sold_count}</TableCell>
                   <TableCell>
-                    <Badge className={`text-[11px] border-0 font-semibold px-2 ${STATUS_STYLES[p.status]}`}>
-                      {STATUS_LABELS[p.status]}
-                    </Badge>
+                    <div className="flex flex-col gap-1">
+                      <Badge className={`text-[11px] border-0 font-semibold px-2 w-fit ${STATUS_STYLES[p.status]}`}>
+                        {STATUS_LABELS[p.status] ?? p.status}
+                      </Badge>
+                      {p.moderation_status === "pending" && (
+                        <span className="text-[10px] text-amber-600">Pending review</span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-0.5">
                       <Button
                         variant="ghost" size="icon" className="h-7 w-7"
-                        onClick={() => togglePublish(p.id)}
-                        disabled={p.status === "archived" || p.status === "pending_review"}
-                        title={p.status === "published" ? "Unpublish" : "Publish"}
+                        onClick={() => togglePublish(p)} disabled={pending}
+                        title={p.status === "active" ? "Unpublish" : "Publish"}
                       >
-                        {p.status === "published"
+                        {p.status === "active"
                           ? <EyeOff className="h-3.5 w-3.5 text-slate-400" />
                           : <Eye className="h-3.5 w-3.5 text-emerald-500" />}
                       </Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7">
-                        <Pencil className="h-3.5 w-3.5 text-slate-400" />
-                      </Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7">
+                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => remove(p)} disabled={pending} title="Delete">
                         <Trash2 className="h-3.5 w-3.5 text-rose-400" />
                       </Button>
                     </div>
@@ -271,7 +277,6 @@ export function MyProductsSection() {
         </CardContent>
       </Card>
 
-      {/* ── Create Dialog ── */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -280,38 +285,71 @@ export function MyProductsSection() {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            {formErr && (
+              <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <AlertCircle className="h-3.5 w-3.5" /> {formErr}
+              </div>
+            )}
             <div>
               <Label className="text-xs text-muted-foreground">Product Name *</Label>
-              <Input value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. iPhone 15 Pro Max 256GB" />
+              <Input value={fName} onChange={e => setFName(e.target.value)} placeholder="e.g. iPhone 15 Pro Max 256GB" />
+            </div>
+            <div>
+              <Label className="text-xs text-muted-foreground">Category *</Label>
+              <Select value={fCategory} onValueChange={setFCategory}>
+                <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {cats.filter(c => (c.level ?? 0) >= 2).map(c => (
+                    <SelectItem key={c.uuid} value={c.uuid}>
+                      {c.path_string ?? c.cat_name}{!c.is_platform ? " (own)" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <Label className="text-xs text-muted-foreground">Category *</Label>
-                <Input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Smartphones" />
+                <Label className="text-xs text-muted-foreground">Price (₮) *</Label>
+                <Input type="number" value={fPrice} onChange={e => setFPrice(e.target.value)} placeholder="0" />
               </div>
               <div>
-                <Label className="text-xs text-muted-foreground">Price (₮) *</Label>
-                <Input type="number" value={newPrice} onChange={e => setNewPrice(e.target.value)} placeholder="0" />
+                <Label className="text-xs text-muted-foreground">Discount price</Label>
+                <Input type="number" value={fDiscount} onChange={e => setFDiscount(e.target.value)} placeholder="optional" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs text-muted-foreground">Stock</Label>
+                <Input type="number" value={fStock} onChange={e => setFStock(e.target.value)} placeholder="0" />
+              </div>
+              <div>
+                <Label className="text-xs text-muted-foreground">Condition</Label>
+                <Select value={fCondition} onValueChange={setFCondition}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="new">New</SelectItem>
+                    <SelectItem value="used">Used</SelectItem>
+                    <SelectItem value="refurbished">Refurbished</SelectItem>
+                    <SelectItem value="open_box">Open box</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
             <div>
-              <Label className="text-xs text-muted-foreground">Initial Stock</Label>
-              <Input type="number" value={newStock} onChange={e => setNewStock(e.target.value)} placeholder="0" />
+              <Label className="text-xs text-muted-foreground">Description</Label>
+              <Textarea value={fDescription} onChange={e => setFDescription(e.target.value)} placeholder="Your own product description…" />
             </div>
-            <p className="text-xs text-muted-foreground bg-slate-50 rounded-lg p-2.5">
-              Product will be saved as <strong>Draft</strong>. You can publish it after filling in full details and specs.
-            </p>
           </div>
           <DialogFooter>
             <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
+              <Button variant="outline" disabled={pending}>Cancel</Button>
             </DialogClose>
             <Button
-              onClick={handleCreate}
-              disabled={!newName || !newCategory || !newPrice}
+              onClick={submitCreate}
+              disabled={pending || !fName || !fCategory || !fPrice}
               className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600"
             >
-              Create as Draft
+              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Create Listing"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -28,6 +28,9 @@ export async function createClient() {
           }
         },
       },
+      cookieOptions: {
+        name: 'sb-storefront',
+      },
     }
   )
 }

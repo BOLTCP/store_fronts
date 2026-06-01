@@ -1,7 +1,8 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState, useTransition } from "react"
 import { Badge } from "@/components/ui/badge"
+import { getCurrentStorefront, updateStorefrontProfile } from "../storefront-actions"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -25,13 +26,38 @@ const SHIPPING_ZONES = [
 ]
 
 export function SettingsSection() {
-  const [storeName, setStoreName] = useState("Tech Bazaar")
-  const [slug, setSlug] = useState("tech-bazaar")
-  const [email, setEmail] = useState("admin@techbazaar.mn")
-  const [phone, setPhone] = useState("+976 9911-0000")
-  const [website, setWebsite] = useState("https://techbazaar.mn")
-  const [description, setDescription] = useState("Mongolia's premier electronics marketplace for the latest gadgets and accessories.")
+  const [storeName, setStoreName] = useState("")
+  const [email, setEmail] = useState("")
+  const [phone, setPhone] = useState("")
+  const [website, setWebsite] = useState("")
+  const [description, setDescription] = useState("")
   const [logoUrl, setLogoUrl] = useState("")
+  const [businessName, setBusinessName] = useState("")
+  const [saved, setSaved] = useState(false)
+  const [pending, startTransition] = useTransition()
+
+  useEffect(() => {
+    (async () => {
+      const sf = await getCurrentStorefront()
+      if (!sf) return
+      setStoreName(sf.store_name ?? "")
+      setBusinessName(sf.business_name ?? "")
+      setPhone(sf.contact ?? "")
+      setLogoUrl(sf.thumbnail_url ?? "")
+    })()
+  }, [])
+
+  const saveProfile = () =>
+    startTransition(async () => {
+      const fd = new FormData()
+      fd.set("store_name", storeName)
+      fd.set("business_name", businessName)
+      fd.set("contact", phone)
+      fd.set("thumbnail_url", logoUrl)
+      await updateStorefrontProfile(fd)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
+    })
 
   const [payments, setPayments] = useState<Record<string, boolean>>({
     "QPay": true, "SocialPay": true, "Golomt Pay": false,
@@ -79,11 +105,8 @@ export function SettingsSection() {
                   <Input value={storeName} onChange={e => setStoreName(e.target.value)} />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">URL Slug *</Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">shop.mn/</span>
-                    <Input value={slug} onChange={e => setSlug(e.target.value)} className="pl-16 font-mono text-sm" />
-                  </div>
+                  <Label className="text-xs text-muted-foreground">Business Name</Label>
+                  <Input value={businessName} onChange={e => setBusinessName(e.target.value)} placeholder="Registered business name" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -119,9 +142,10 @@ export function SettingsSection() {
                 <Label className="text-xs text-muted-foreground">Logo URL</Label>
                 <Input value={logoUrl} onChange={e => setLogoUrl(e.target.value)} placeholder="https://cdn.techbazaar.mn/logo.png" />
               </div>
-              <div className="flex justify-end pt-2">
-                <Button className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600 shadow-md">
-                  Save Profile
+              <div className="flex justify-end items-center gap-3 pt-2">
+                {saved && <span className="text-xs text-emerald-600 font-medium">Saved ✓</span>}
+                <Button onClick={saveProfile} disabled={pending} className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600 shadow-md">
+                  {pending ? "Saving…" : "Save Profile"}
                 </Button>
               </div>
             </CardContent>
