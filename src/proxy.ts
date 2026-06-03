@@ -34,13 +34,26 @@ export async function proxy(request: NextRequest) {
         },
       },
       cookieOptions: {
-        name: 'sb-storefront', 
+        name: 'sb-storefront',
       },
     }
   )
 
-  const { data } = await supabase.auth.getClaims()
-  const user = data?.claims
+  let user = null
+  try {
+    const { data } = await supabase.auth.getClaims()
+    user = data?.claims
+  } catch {
+    const url = request.nextUrl.clone()
+    url.pathname = '/login'
+    const redirectResponse = NextResponse.redirect(url)
+    request.cookies.getAll().forEach(({ name }) => {
+      if (name.startsWith('sb-storefront')) {
+        redirectResponse.cookies.delete(name)
+      }
+    })
+    return redirectResponse
+  }
 
   // If no user and not on login/auth pages, redirect to login
   if (

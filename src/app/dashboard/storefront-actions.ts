@@ -47,6 +47,10 @@ export type MyListing = {
   sold_count: number
   moderation_status: string
   created_at: string
+  images_url: string[]
+  slug?: string
+  brand_uuid?: string
+  brand_slug: string
 }
 
 /** Resolve the storefront the signed-in user belongs to (+ their role). */
@@ -116,8 +120,8 @@ export async function fetchMyListings(): Promise<MyListing[]> {
       uuid, product_uuid, price, discount_price, currency, stock_quantity,
       status, condition, sold_count, created_at,
       products!inner (
-        name, sku, thumbnail_url, category_path_string, moderation_status,
-        brands ( brand_name )
+        name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
+        brands ( brand_name, uuid, slug )
       )
     `)
     .eq('storefront_uuid', sf.uuid)
@@ -133,6 +137,7 @@ export async function fetchMyListings(): Promise<MyListing[]> {
       product_uuid: l.product_uuid,
       name: p?.name ?? '—',
       sku: p?.sku ?? null,
+      slug: p?.slug ?? null,
       thumbnail_url: p?.thumbnail_url ?? null,
       category_path_string: p?.category_path_string ?? null,
       brand_name: brand?.brand_name ?? null,
@@ -145,8 +150,61 @@ export async function fetchMyListings(): Promise<MyListing[]> {
       sold_count: l.sold_count,
       moderation_status: (p?.moderation_status as string) ?? 'approved',
       created_at: l.created_at,
+      images_url: [],
+      products: l['products'],
+      brand_uuid: brand?.uuid,
+      brand_slug: brand?.slug
     }
   })
+}
+
+export async function fetchMyListingById(productUuid: string) {
+  const supabase = await createClient()
+
+  try {
+    const { data, error } = await supabase
+      .from('listings')
+      .select(`
+        uuid, product_uuid, price, discount_price, currency, stock_quantity,
+        status, condition, sold_count, created_at,
+        products!inner (
+          name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
+          brands ( brand_name, uuid, slug)
+        )
+      `)
+      .eq('product_uuid', productUuid)
+      .maybeSingle()
+
+    const p = Array.isArray(data?.products) ? data.products[0] : data?.products
+    const brand = p?.brands ? (Array.isArray(p.brands) ? p.brands[0] : p.brands) : null
+    return {
+      listing_uuid: data?.uuid,
+      product_uuid: data?.product_uuid,
+      name: p?.name ?? '—',
+      sku: p?.sku ?? null,
+      slug: p?.slug ?? null,
+      thumbnail_url: p?.thumbnail_url ?? null,
+      category_path_string: p?.category_path_string ?? null,
+      brand_name: brand?.brand_name ?? null,
+      price: Number(data?.price),
+      discount_price: data?.discount_price != null ? Number(data?.discount_price) : null,
+      currency: data?.currency,
+      stock_quantity: data?.stock_quantity,
+      status: data?.status,
+      condition: data?.condition,
+      sold_count: data?.sold_count,
+      moderation_status: (p?.moderation_status as string) ?? 'approved',
+      created_at: data?.created_at,
+      images_url: [],
+      products: data?.products,
+      brand_uuid: brand?.uuid,
+      brand_slug: brand?.slug
+    }
+
+  } catch (e) {
+    console.log('Error fetching lising:', e)
+  }
+
 }
 
 function slugify(name: string): string {
@@ -166,7 +224,7 @@ export async function createListing(formData: FormData) {
   const supabase = await createClient()
   const sf = await getCurrentStorefront()
   if (!sf) throw new Error('No storefront for current user')
-
+  
   const existingProductUuid = (formData.get('existing_product_uuid') as string) || null
   const name = (formData.get('name') as string) || ''
   const category_uuid = (formData.get('category_uuid') as string) || null
@@ -232,10 +290,17 @@ export async function createListing(formData: FormData) {
       condition,
       description,
       warranty_months,
-      status: 'active',
+      status: 'draft',
     })
-    .select('uuid')
+    .select('*')
     .single()
+
+  const { data: listingUuid, error: listingErr } = await supabase
+    .from('products')
+    .update({
+      listing_uuid: listing?.uuid
+    })
+    .eq('uuid', productUuid)
 
   if (listErr) throw new Error(listErr.message)
 
@@ -287,7 +352,7 @@ export async function setListingStatus(uuid: string, status: ListingStatus) {
   revalidatePath('/dashboard')
 }
 
-export async function deleteListing(uuid: string) {
+export async function deleteListing(uuid: string, productUuid: string) {
   const supabase = await createClient()
   const sf = await getCurrentStorefront()
   if (!sf) throw new Error('No storefront for current user')
@@ -298,7 +363,13 @@ export async function deleteListing(uuid: string) {
     .eq('uuid', uuid)
     .eq('storefront_uuid', sf.uuid)
 
-  if (error) throw new Error(error.message)
+  const { error: productDeleteError } = await supabase
+    .from('products')
+    .delete()
+    .eq('uuid', productUuid)
+
+
+  if (error || productDeleteError) throw new Error(error?.message || productDeleteError?.message)
   revalidatePath('/dashboard')
 }
 
@@ -492,5 +563,247 @@ export async function extendCategory(formData: FormData) {
     })
 
   if (error) throw new Error(error.message)
+  revalidatePath('/dashboard')
+}
+
+export async function getProductImages(productId: string) {
+
+  const supabase = await createClient()
+
+  const { data: files } = await supabase.storage
+    .from('store_front_product_images')
+    .list(`listings/${productId}`)
+  
+  if (!files || files.length === 0) {
+    return []
+  }
+
+  // Convert file metadata to public URLs
+  const urls = files.map(file => {
+    const { data: { publicUrl } } = supabase.storage
+      .from('store_front_product_images')
+      .getPublicUrl(`listings/${productId}/${file.name}`)
+    return publicUrl
+  })
+  
+  return urls
+}
+
+export async function createProductImage(formData: FormData) {
+
+  const supabase = await createClient()
+
+  // Extract image data from FormData
+  const imageType = formData.get('imageType') as 'thumbnail' | 'gallery'
+  const productId = formData.get('productId') as string
+  const imageUrl = formData.get('imageUrl') as string | null
+  const imageFile = formData.get('imageFile') as File | null
+  
+  let finalImageUrl: string | null = null
+  
+    // If file is provided, upload to Supabase Storage
+    const fileExt = imageFile?.name.split('.').pop()
+    const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`
+    const filePath = `listings/${productId}/${fileName}`
+    
+    // Upload file to Supabase Storage bucket 'products'
+    try {
+
+      const { data: uploadData, error: uploadError } = await supabase.storage
+      .from('store_front_product_images')
+      .upload(filePath, imageFile!, { 
+        upsert: true
+      })
+    
+      if (uploadError) {
+        console.error('Error uploading image:', uploadError)
+        throw new Error(`Failed to upload image: ${uploadError.message}`)
+      }
+    } catch (error) {
+      console.error('Error uploading image:', error)
+      throw new Error(`Failed to upload image: ${error}`)
+    }
+    
+    // Get public URL for the uploaded file
+    const { data: { publicUrl } } = supabase.storage
+      .from('store_front_product_images')
+      .getPublicUrl(filePath)
+    
+    finalImageUrl = publicUrl
+  
+  if (!finalImageUrl) {
+    throw new Error('No image URL or file provided')
+  }
+  
+  // Update product record with the new image URL
+  if (imageType === 'thumbnail') {
+    const { error: updateError } = await supabase
+      .from('products')
+      .update({ thumbnail_url: finalImageUrl })
+      .eq('uuid', productId)
+    
+    if (updateError) {
+      console.error('Error updating product thumbnail:', updateError)
+      throw new Error(`Failed to update product thumbnail: ${updateError.message}`)
+    }
+  } else {
+    // For gallery images, append to existing images_url array
+    const { data: product } = await supabase
+      .from('products')
+      .select('images_url')
+      .eq('uuid', productId)
+      .single()
+    
+    const currentImages = product?.images_url || []
+    const updatedImages = [...currentImages, finalImageUrl]
+    
+    const { error: updateError } = await supabase
+      .from('products')
+      .update({ images_url: updatedImages })
+      .eq('uuid', productId)
+    
+    if (updateError) {
+      console.error('Error updating product gallery:', updateError)
+      throw new Error(`Failed to update product gallery: ${updateError.message}`)
+    }
+  }
+  
+  revalidatePath('/dashboard')
+  return { success: true, imageUrl: finalImageUrl }
+}
+
+export async function selectThumbnail(formData: FormData) {
+
+  const imageType = formData.get('imageType') as 'thumbnail' | 'gallery'
+  const productId = formData.get('productId') as string
+  const imageUrl = formData.get('imageUrl') as string | null
+  const imageFile = formData.get('imageFile') as File | null
+  const supabase = await createClient()
+
+  try {
+    const { data: product } = await supabase
+    .from('products')
+    .update({
+      thumbnail_url: imageUrl,
+    })
+    .eq('uuid', productId)
+    .select('*')
+    .single()
+
+    return { status: true, product: product }
+  } catch (e) {
+    return { status: false }
+  }
+}
+
+export async function updateProduct(formData: FormData) {
+  const supabase = await createClient()
+
+  const productBefore = JSON.parse(formData.get('productBefore') as string) as MyListing
+  console.log(productBefore)
+  const id = formData.get('product_uuid') as string
+  const listingId = formData.get('listing_uuid') as string
+  const name = formData.get('name') as string
+  const sku = formData.get('sku') as string
+  const slug = formData.get('slug') as string
+  const base_price = formData.get('base_price') as string
+  const discount_price = formData.get('discount_price') as string | null
+  const currency_text = formData.get('currency_text') as string | null
+  const stock_quantity = formData.get('stock_quantity') as string
+  const brand_uuid = (formData.get('brand_uuid') as string) || null
+  const brand_uuidChange = (formData.get('brand_uuidChange') as string) || null
+  const remove_brand = (formData.get('remove_brand') as string) || null
+  const condition = (formData.get('condition') as string) || null
+  
+  // Check if any values changed
+  const hasChanges = 
+    name !== productBefore.name ||
+    sku !== productBefore.sku ||
+    slug !== productBefore.slug ||
+    parseFloat(base_price) !== productBefore.price ||
+    (discount_price ? parseFloat(discount_price) : null) !== productBefore.discount_price ||
+    currency_text !== productBefore.currency ||
+    parseInt(stock_quantity) !== productBefore.stock_quantity ||
+    brand_uuid !== productBefore.brand_uuid ||
+    brand_uuidChange !== brand_uuid ||
+    condition !== productBefore.condition
+
+    if (!hasChanges) {
+    return 
+  }
+
+  try {
+    const [productResult, listingResult] = await Promise.all([
+      supabase
+        .from('products')
+        .update({
+          name: name,
+          sku: sku,
+          slug: slug,
+          base_price: parseFloat(base_price),
+          discount_price: discount_price ? parseFloat(discount_price) : null,
+          currency_text: currency_text,
+          stock_quantity: parseInt(stock_quantity),
+          brand_uuid: remove_brand === 'true' ? null : brand_uuidChange !== null ? brand_uuidChange : productBefore.brand_uuid,
+        })
+        .eq('uuid', id)
+        .select(`
+          *,
+          brands!inner (
+            brand_name,
+            slug,
+            logo_url
+          )
+        `)
+        .maybeSingle(),
+
+      supabase
+        .from('listings')
+        .update({
+          price: parseFloat(base_price),
+          discount_price: discount_price ? parseFloat(discount_price) : null,
+          currency: currency_text,
+          stock_quantity: parseInt(stock_quantity),
+          condition: condition
+        })
+        .eq('uuid', listingId)
+        .select(`*`)
+        .maybeSingle()
+    ])
+
+    if (productResult.error) {
+      console.error('Product update error:', productResult.error)
+      throw new Error(`Failed to update product: ${productResult.error.message}`)
+    }
+
+    if (listingResult.error) {
+      console.error('Listing update error:', listingResult.error)
+      throw new Error(`Failed to update listing: ${listingResult.error.message}`)
+    }
+
+    console.log('Product updated successfully:', productResult.data)
+    console.log('Listing updated successfully:', listingResult.data)
+    
+    revalidatePath('/dashboard')
+    return listingResult.data
+  } catch (e) {
+    console.error('Error updating product:', e)
+    throw e
+  }
+}
+
+export async function fetchBrands() {
+  const supabase = await createClient()
+
+  try {
+    const [brandRes, linkRes] = await Promise.all([
+      supabase.from("brands").select("*").order("brand_name"),
+      supabase.from("brand_categories").select("brand_id, category_id"),
+    ])
+    return { data: brandRes.data || [], links: linkRes.data || [] }
+  } catch (e) {
+    if (e) throw new Error(e as string)
+  }
+
   revalidatePath('/dashboard')
 }
