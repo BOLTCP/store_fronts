@@ -571,7 +571,7 @@ export async function getProductImages(productId: string) {
   const supabase = await createClient()
 
   const { data: files } = await supabase.storage
-    .from('store_front_product_images')
+    .from('store_fronts_products_images')
     .list(`listings/${productId}`)
   
   if (!files || files.length === 0) {
@@ -581,7 +581,7 @@ export async function getProductImages(productId: string) {
   // Convert file metadata to public URLs
   const urls = files.map(file => {
     const { data: { publicUrl } } = supabase.storage
-      .from('store_front_product_images')
+      .from('store_fronts_products_images')
       .getPublicUrl(`listings/${productId}/${file.name}`)
     return publicUrl
   })
@@ -598,7 +598,7 @@ export async function createProductImage(formData: FormData) {
   const productId = formData.get('productId') as string
   const imageUrl = formData.get('imageUrl') as string | null
   const imageFile = formData.get('imageFile') as File | null
-  
+
   let finalImageUrl: string | null = null
   
     // If file is provided, upload to Supabase Storage
@@ -610,7 +610,7 @@ export async function createProductImage(formData: FormData) {
     try {
 
       const { data: uploadData, error: uploadError } = await supabase.storage
-      .from('store_front_product_images')
+      .from('store_fronts_products_images')
       .upload(filePath, imageFile!, { 
         upsert: true
       })
@@ -626,7 +626,7 @@ export async function createProductImage(formData: FormData) {
     
     // Get public URL for the uploaded file
     const { data: { publicUrl } } = supabase.storage
-      .from('store_front_product_images')
+      .from('store_fronts_products_images')
       .getPublicUrl(filePath)
     
     finalImageUrl = publicUrl
@@ -634,38 +634,24 @@ export async function createProductImage(formData: FormData) {
   if (!finalImageUrl) {
     throw new Error('No image URL or file provided')
   }
+
+  const { data: product } = await supabase
+    .from('products')
+    .select('images_url')
+    .eq('uuid', productId)
+    .single()
   
-  // Update product record with the new image URL
-  if (imageType === 'thumbnail') {
-    const { error: updateError } = await supabase
-      .from('products')
-      .update({ thumbnail_url: finalImageUrl })
-      .eq('uuid', productId)
-    
-    if (updateError) {
-      console.error('Error updating product thumbnail:', updateError)
-      throw new Error(`Failed to update product thumbnail: ${updateError.message}`)
-    }
-  } else {
-    // For gallery images, append to existing images_url array
-    const { data: product } = await supabase
-      .from('products')
-      .select('images_url')
-      .eq('uuid', productId)
-      .single()
-    
-    const currentImages = product?.images_url || []
-    const updatedImages = [...currentImages, finalImageUrl]
-    
-    const { error: updateError } = await supabase
-      .from('products')
-      .update({ images_url: updatedImages })
-      .eq('uuid', productId)
-    
-    if (updateError) {
-      console.error('Error updating product gallery:', updateError)
-      throw new Error(`Failed to update product gallery: ${updateError.message}`)
-    }
+  const currentImages = product?.images_url || []
+  const updatedImages = [...currentImages, finalImageUrl]
+  
+  const { error: updateError } = await supabase
+    .from('products')
+    .update({ images_url: updatedImages })
+    .eq('uuid', productId)
+  
+  if (updateError) {
+    console.error('Error updating product gallery:', updateError)
+    throw new Error(`Failed to update product gallery: ${updateError.message}`)
   }
   
   revalidatePath('/dashboard')

@@ -341,9 +341,8 @@ export function ProductEditDialog({
   const [isImageDialogOpen, setIsImageDialogOpen] = useState(false)
   const [isBrandDialogOpen, setIsBrandDialogOpen] = useState(false)
   const [productImages, setProductImages] = useState<any[]>([])
-  const [thumbnail, setThumbnail] = useState<any>(null)
   const [showProductImages, setShowProductImages] = useState(false)
-  const [thumbnailUrl, setThumbnailUrl] = useState<any>()
+  const [thumbnailUrl, setThumbnailUrl] = useState<any>(product?.thumbnail_url)
   const [imagesUrl, setImagesUrl] = useState<string[]>(product?.images_url || [])
   const [brandChange, setBrandChange] = useState<string | null>(null)
   const [removeBrand, setRemoveBrand] = useState<boolean>(false)
@@ -351,7 +350,7 @@ export function ProductEditDialog({
   if (!product) return null
 
   const fetchProductImagesFromDb = async (product: MyListing) => {
-    const images = await getProductImages(product.listing_uuid)
+    const images = await getProductImages(product.product_uuid)
     if (images.length != 0) {
       setProductImages(images)
     } else {
@@ -367,26 +366,25 @@ export function ProductEditDialog({
 
   const handleImageUpload = async (url: string, type: 'thumbnail' | 'gallery', file?: File) => {
     const formData = new FormData()
-    formData.append('imageType', type)
-    formData.append('productId', product?.listing_uuid)
+    formData.append('imageType', 'gallery')
+    formData.append('productId', product?.product_uuid)
     formData.append('imageUrl', url)
     if (file) {
       formData.append('imageFile', file)
     }
     
     const result = await createProductImage(formData)
-    if (type === 'thumbnail') {
-      setThumbnailUrl([])
-    } else {
+
+    if (result.success == true && result.imageUrl) {
       setImagesUrl([...imagesUrl, result.imageUrl])
-      setProductImages([...productImages, result.imageUrl])
+      setProductImages(prev => [...(prev ?? []), result.imageUrl])
     }
   }
 
   const handleThumbnailSubmit = async (file: string) => {
     const formData = new FormData()
     formData.append('imageType', 'thumbnail')
-    formData.append('productId', product?.listing_uuid)
+    formData.append('productId', product?.product_uuid)
     formData.append('imageUrl', file)
     if (typeof file !== 'string') {
       formData.append('imageFile', file)
@@ -409,7 +407,7 @@ export function ProductEditDialog({
   }
 
   const fetchProductImages = async (product: MyListing) => {
-    const images = await getProductImages(product.listing_uuid)
+    const images = await getProductImages(product.product_uuid)
 
     if (images.length == 0) {
       setIsImageDialogOpen(true)
@@ -466,7 +464,16 @@ export function ProductEditDialog({
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-sm font-medium">Condition</label>
+            <label className="text-sm font-medium">Brand UUID</label>
+            <div className="border rounded-md p-2 flex items-center justify-between">
+              {product.brand_name || ''}
+              <Button type="button" size="sm" variant="outline" onClick={() => setIsBrandDialogOpen(true)/* setIsImageDialogOpen(true) */}>
+                Change Brand
+              </Button>
+            </div>
+          </div>
+            <div className="space-y-1">
+              <label className="text-sm font-medium p-2">Condition</label>
               <Select name="condition" defaultValue={product.condition || 'new'} required>
                 <SelectTrigger><SelectValue placeholder="Condition" /></SelectTrigger>
                 <SelectContent>
@@ -488,17 +495,7 @@ export function ProductEditDialog({
               <label className="text-sm font-medium">Stock Quantity</label>
               <Input name="stock_quantity" type="number" defaultValue={product.stock_quantity || 0} />
             </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-sm font-medium">Brand UUID</label>
-            <div className="border rounded-md p-2 flex items-center justify-between">
-              {product.brand_name || ''}
-              <Button type="button" size="sm" variant="outline" onClick={() => setIsBrandDialogOpen(true)/* setIsImageDialogOpen(true) */}>
-                Change Brand
-              </Button>
-            </div>
-          </div>
+          </div>cc
 
           <div className="space-y-3">
             <label className="text-sm font-medium">Images</label>
@@ -506,18 +503,18 @@ export function ProductEditDialog({
             <div className="space-y-2">
               <div className="flex items-center gap-2">
                 <span className="text-sm text-muted-foreground">Thumbnail:</span>
-                {product.thumbnail_url && (
-                  <ZoomableImage src={product.thumbnail_url} alt="Thumbnail" className="w-16 h-16 object-cover rounded" />
+                {thumbnailUrl && (
+                  <ZoomableImage src={thumbnailUrl} alt="Thumbnail" className="w-16 h-16 object-cover rounded" />
                 )}
                 <Button type="button" size="sm" variant="outline" onClick={() => fetchProductImages(product)/* setIsImageDialogOpen(true) */}>
-                  {product.thumbnail_url ? 'Change' : 'Upload'} Thumbnail
+                  {thumbnailUrl ? 'Change' : 'Upload'} Thumbnail
                 </Button>
               </div>
               
               <div className="space-y-2">
                 <span className="text-sm text-muted-foreground">Product Images:</span>
                 {productImages.length > 0 && (
-                  <div className="flex gap-2 flex-wrap">
+                  <div className="flex gap-2 flex-wrap h-30 overflow-y-auto">
                     {productImages.map((url, idx) => (
                       <ZoomableImage key={idx} src={url} alt={`Gallery ${idx}`} className="w-16 h-16 object-cover rounded" />
                     ))}
@@ -771,7 +768,7 @@ function ImageUploadDialog({
           {previewUrls.length > 0 && (
             <div className="space-y-1">
               <label className="text-sm font-medium">Preview</label>
-              <div className="flex gap-2 flex-wrap">
+              <div className="flex gap-2 flex-wrap h-80 overflow-y-auto">
                 {previewUrls.map((url, idx) => (
                   <img key={idx} src={url} alt={`Preview ${idx}`} className="w-32 h-32 object-cover rounded border" />
                 ))}
