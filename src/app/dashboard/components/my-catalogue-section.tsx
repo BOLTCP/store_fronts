@@ -12,6 +12,7 @@ import {
 import { Lock, Search, Plus, Eye, Layers, Tag, ChevronRight, CheckCircle, Loader2, AlertCircle } from "lucide-react"
 import { fetchCategoryTree, fetchMyGrants, extendCategory, type PimGrant } from "../storefront-actions"
 import { fetchBrands } from "../actions"
+import { BrandLogo } from "@/components/brand-logo"
 
 type Cat = {
   uuid: string; cat_name: string | null; slug: string | null; path_string: string | null
@@ -183,9 +184,9 @@ export function MyCatalogueSection() {
               <div className="grid grid-cols-3 gap-2.5">
                 {filteredBrands.map(brand => (
                   <div key={brand.uuid} className="group flex flex-col items-center gap-2 p-3 rounded-xl border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/50 transition-all">
-                    <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-400 to-violet-600 flex items-center justify-center shadow overflow-hidden">
-                      {brand.logo_url
-                        ? <img src={brand.logo_url} alt="" className="h-full w-full object-cover" />
+                    <div className="rounded-md bg-gradient-to-br from-indigo-400 to-violet-600 flex items-center justify-center shadow overflow-hidden">
+                      {brand.slug
+                        ? <BrandLogo slug={brand.slug} name={brand.brand_name} size="md" />
                         : <span className="text-xs font-bold text-white">{(brand.brand_name ?? "?").slice(0, 2).toUpperCase()}</span>}
                     </div>
                     <p className="text-xs font-semibold text-slate-700 leading-tight text-center">{brand.brand_name}</p>

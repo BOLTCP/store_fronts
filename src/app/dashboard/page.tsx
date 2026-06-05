@@ -19,8 +19,8 @@ import {
 
 const TABS = [
   { key: "home",        label: "Dashboard",     Icon: LayoutDashboard },
-  { key: "products",    label: "My Products",    Icon: Package },
   { key: "catalogue",   label: "My Catalogue",   Icon: BookOpen },
+  { key: "products",    label: "My Products",    Icon: Package },
   { key: "spec-editor", label: "Spec Editor",    Icon: SlidersHorizontal },
   { key: "media",       label: "Media Manager",  Icon: ImageIcon },
   { key: "orders",      label: "Orders",         Icon: ShoppingCart },
