@@ -197,7 +197,7 @@ export function MyCatalogueSection() {
             )}
           </CardContent>
         </Card>
-
+            
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">

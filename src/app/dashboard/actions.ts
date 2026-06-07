@@ -618,11 +618,15 @@ export async function createCategory(formData: FormData) {
   const supabase = await createClient()
 
   const cat_name = formData.get('cat_name') as string
+  const full_slug = formData.get('full_slug') as string || null
   const slug = formData.get('slug') as string
   const parent_uuid = (formData.get('parent_uuid') as string) || null
   const icon_url = (formData.get('icon_url') as string) || null
   const spec_schema_raw = formData.get('spec_schema') as string | null
   const brand_uuids_raw = formData.get('brand_uuids') as string | null
+  const store_front_uuid = formData.get('store') as string | null
+  const global_categories_uuid = formData.get('global_categories_uuid') as string | null
+  const is_root = formData.get('is_root') as string
 
   let path = slug
   let path_string = cat_name
@@ -630,32 +634,53 @@ export async function createCategory(formData: FormData) {
 
   if (parent_uuid) {
     const { data: parent } = await supabase
+      .from('storefront_categories')
+      .select('path, path_string, level')
+      .eq('uuid', parent_uuid)
+      .single()
+    if (parent) {
+      path = parent.path ? `${parent.path}.${slug}` : slug
+      path_string = parent.path_string
+        ? `${parent.path_string}.${slug}`
+        : slug
+      level = (parent.level ?? 0) + 1
+    } 
+
+    if (is_root == 'true') {
+      const { data: rootParent } = await supabase
       .from('categories')
       .select('path, path_string, level')
       .eq('uuid', parent_uuid)
       .single()
-
-    if (parent) {
-      path = parent.path ? `${parent.path}.${slug}` : slug
-      path_string = parent.path_string
-        ? `${parent.path_string}.${cat_name}`
-        : cat_name
-      level = (parent.level ?? 0) + 1
+        if (rootParent) {
+        path = rootParent.path ? `${rootParent.path}.${slug}` : slug
+        path_string = rootParent.path_string
+          ? `${rootParent.path_string}.${slug}`
+          : slug
+        level = (rootParent.level ?? 0) + 1
+      } 
     }
+    
+  } else {
+    path = slug
+    path_string = slug
+    level = 1
   }
 
   const spec_schema = spec_schema_raw ? JSON.parse(spec_schema_raw) : null
 
   const { data: category, error } = await supabase
-    .from('categories')
+    .from('storefront_categories')
     .insert({
       cat_name,
-      slug,
+      slug: parent_uuid ? full_slug : slug,
       path,
       path_string,
       level,
       icon_url,
       spec_schema,
+      created_by_storefront_uuid: store_front_uuid,
+      global_categories_uuid: is_root == 'true' ? global_categories_uuid : null,
     })
     .select('uuid')
     .single()
@@ -670,7 +695,7 @@ export async function createCategory(formData: FormData) {
         category_id: category.uuid,
       }))
       const { error: linkErr } = await supabase
-        .from('brand_categories')
+        .from('storefront_brand_categories')
         .insert(links)
       if (linkErr) throw new Error(linkErr.message)
     }
@@ -685,6 +710,7 @@ export async function updateCategory(formData: FormData) {
   const uuid = formData.get('uuid') as string
   const cat_name = formData.get('cat_name') as string
   const slug = formData.get('slug') as string
+  const fullSlug = formData.get('full_slug') as string
   const parent_uuid = (formData.get('parent_uuid') as string) || null
   const icon_url = (formData.get('icon_url') as string) || null
   const spec_schema_raw = formData.get('spec_schema') as string | null
@@ -704,19 +730,23 @@ export async function updateCategory(formData: FormData) {
     if (parent) {
       path = parent.path ? `${parent.path}.${slug}` : slug
       path_string = parent.path_string
-        ? `${parent.path_string}.${cat_name}`
-        : cat_name
+        ? `${parent.path_string}.${slug}`
+        : slug
       level = (parent.level ?? 0) + 1
     }
+  } else {
+    path = slug
+    path_string = slug
+    level = 1
   }
 
   const spec_schema = spec_schema_raw ? JSON.parse(spec_schema_raw) : null
-
+  
   const { error } = await supabase
     .from('categories')
     .update({
       cat_name,
-      slug,
+      slug: fullSlug,
       path,
       path_string,
       level,
@@ -785,9 +815,9 @@ export async function deleteCategory(formData: FormData) {
   const supabase = await createClient()
   const uuid = formData.get('uuid') as string
 
-  await supabase.from('brand_categories').delete().eq('category_id', uuid)
+  await supabase.from('storefront_brand_categories').delete().eq('category_id', uuid)
 
-  const { error } = await supabase.from('categories').delete().eq('uuid', uuid)
+  const { error } = await supabase.from('storefront_categories').delete().eq('uuid', uuid)
   if (error) throw new Error(error.message)
 
   revalidatePath('/dashboard')
