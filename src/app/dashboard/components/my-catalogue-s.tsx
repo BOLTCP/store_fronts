@@ -28,6 +28,9 @@ interface Category {
   path: string | null
   path_string: string | null
   created_at: string
+  is_root?: boolean | null
+  inner_cat_reference?: string | null
+  global_categories_uuid?: string | null
 }
 
 interface Brand {
@@ -135,20 +138,36 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
     }
 
     const [catRes, globalCatRes, brandRes, linkRes, prodRes] = await Promise.all([
-      supabase.from("storefront_categories").select("*").order("path"),
+      supabase.from("storefront_categories").select(`*, categories(*)`).order("path"),
       supabase.from("categories").select("*").order("path"),
       supabase.from("brands").select("uuid, brand_name, slug, logo_url").order("brand_name"),
       supabase.from("storefront_brand_categories").select("brand_id, category_id"),
       supabase.from("products").select("category_path"),
-    ])
+    ]);
+    
+    const catsWithGlobalUuid = catRes.data?.filter((cat) => cat.global_categories_uuid ? cat.categories : null)
+    for (const cat of catsWithGlobalUuid || []) {
+      const addGlobalCat = {...cat.categories, is_root: true}  
+      catRes.data?.push(addGlobalCat)
+    }
+    
+    const seen = new Set<string>()
+    const dedupedCategories = (catRes.data ?? []).filter((cat) => {
+      if (!cat.uuid || seen.has(cat.uuid)) return false
+      seen.add(cat.uuid)
+      return true
+    })
+    const sortedCategories = dedupedCategories.toSorted((a, b) => a.path.localeCompare(b.path))
+    
     const counts = new Map<string, number>()
     for (const p of prodRes.data ?? []) {
       const cp = p.category_path as string | null
       if (cp) counts.set(cp, (counts.get(cp) || 0) + 1)
     }
+
     setProductCounts(counts)
-    setCollapsedSet(new Set(catRes.data?.map((cat) => cat.uuid) || []))
-    setCategories(catRes.data ?? [])
+    setCollapsedSet(new Set(sortedCategories.map((cat) => cat.uuid) || []))
+    setCategories(sortedCategories)
     setBrands(brandRes.data ?? [])
     setBrandLinks(linkRes.data ?? [])
     setLoading(false)
@@ -216,6 +235,7 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
               brands={brands}
               linkedBrandIds={[]}
               onDone={() => { setCreateOpen(false); fetchData(); setParentCategory(null) }}
+              setCategories={setCategories}
             />
           </DialogContent>
         </Dialog>
@@ -368,12 +388,14 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
                 formMode="edit"
                 store={store}
                 grants={grants}
+                globalCategories={globalCategories}
                 parentCategory={editingCat}
                 categories={categories}
                 brands={brands}
                 linkedBrandIds={brandLinks.filter((l) => l.category_id === editingCat.uuid).map((l) => l.brand_id)}
                 existing={editingCat}
                 onDone={() => { setEditingCat(null); fetchData(); setParentCategory(null) }}
+                setCategories={setCategories}
               />
             </DialogContent>
           </Dialog>
@@ -424,6 +446,7 @@ function CategoryForm({
   linkedBrandIds,
   existing,
   onDone,
+  setCategories,
 }: {
   formMode: "create" | "edit"
   store: StoreMembers | null
@@ -435,6 +458,7 @@ function CategoryForm({
   linkedBrandIds: string[]
   existing?: Category
   onDone: () => void
+  setCategories: React.Dispatch<React.SetStateAction<Category[]>>
 }) {
 
   const [isPending, startTransition] = useTransition()
@@ -442,7 +466,7 @@ function CategoryForm({
   const [slug, setSlug] = useState(existing?.slug ?? "")
   const [childSlug, setChildSlug] = useState<string>(() => {
     if (formMode === "edit") {
-      return existing!.slug!.split('-')[existing!.level! - 1] ?? ""
+      return existing!.slug!.split('-')[(existing!.level ?? 1) - 1] ?? existing!.slug ?? ""
     }
     if (!existing?.path) return ""
     const parts = existing.path.split(".")
@@ -454,26 +478,32 @@ function CategoryForm({
   });
 
   const [parentUuid, setParentUuid] = useState(() => {
-    if (parentCategory) {
-      return parentCategory.uuid
+    if (formMode === 'edit' && existing) {
+      return existing.inner_cat_reference ?? existing.global_categories_uuid ?? ""
     }
-    if (!existing?.path) return ""
-    const parts = existing.path.split(".")
-    if (parts.length < 2) return ""
-    const parentSlug = parts[parts.length - 2]
-    return categories.find((c) => c.slug === parentSlug)?.uuid ?? ""
-  })
-  const [parentSlug, setParentSlug] = useState(() => {
-    if (parentCategory && formMode !== "edit") {
-      return parentCategory.slug;
-    } else if (formMode === "edit") {
-      return existing?.slug?.split("-").slice(0, 3).join("-") ?? ""
-    }
+    if (parentCategory) return parentCategory.uuid
     return ""
   })
-  const [catType, setCatType] = useState<boolean>(false);
+  const [parentSlug, setParentSlug] = useState(() => {
+    if (formMode === 'edit' && existing) {
+      if (existing.inner_cat_reference) {
+        return categories.find(c => c.uuid === existing.inner_cat_reference)?.slug ?? ""
+      }
+      if (existing.global_categories_uuid) {
+        return (globalCategories ?? []).find(c => c.uuid === existing.global_categories_uuid)?.slug ?? ""
+      }
+      return ""
+    }
+    if (parentCategory) return parentCategory.slug ?? ""
+    return ""
+  })
+  const [catType, setCatType] = useState<boolean>(
+    formMode === 'edit' ? !!existing?.global_categories_uuid : false
+  );
 
-  const [categorySource, setCategorySource] = useState<any[] | null>(categories)
+  const [categorySource, setCategorySource] = useState<any[] | null>(
+    formMode === 'edit' && existing?.global_categories_uuid ? (globalCategories ?? null) : categories
+  )
   const [iconUrl, setIconUrl] = useState(existing?.icon_url ?? "")
   const [selectedBrands, setSelectedBrands] = useState<string[]>(linkedBrandIds)
   const [specSchema, setSpecSchema] = useState<SpecNode[]>(
@@ -518,7 +548,6 @@ function CategoryForm({
     fd.set("spec_schema", specSchema.length > 0 ? JSON.stringify(specSchema) : "")
     fd.set("brand_uuids", JSON.stringify(selectedBrands))
     fd.set("store", store?.storefront_uuid ?? "")
-    fd.set("global_categories_uuid", parentUuid)
     fd.set("is_root", catType.toString())
 
     startTransition(async () => {
@@ -526,7 +555,9 @@ function CategoryForm({
         if (existing) {
           await updateCategory(fd)
         } else {
-          await createCategory(fd)
+          const result = await createCategory(fd)
+          const category = result as Category
+          setCategories(prev => [...prev, category])
         }
         onDone()
       } catch (err) {
@@ -598,14 +629,14 @@ function CategoryForm({
                 } else {
                   const newParentUuid = e.target.value
                   const newParent = categorySource?.find((c: any) => c.uuid === newParentUuid)
-                  setParentSlug(newParent?.slug ?? "")
+                  setParentSlug(newParent?.slug ?? "")  
                   setParentUuid(newParentUuid)
                 }
               }}
               className="flex h-9 w-full rounded-md border border-blue-200 bg-white/80 px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-400"
             >
               <option value="">— Root (no parent) —</option>
-              {categorySource?.map((c) => (
+              {categorySource?.map((c) => !c.is_root && parentCategory?.uuid !== c.uuid && (
                 <option key={c.uuid} value={c.uuid}>
                   {"  ".repeat(c.level ?? 0)}{c.path_string ?? c.cat_name}
                 </option>

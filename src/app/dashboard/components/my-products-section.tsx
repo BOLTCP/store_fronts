@@ -1,5 +1,6 @@
 "use client"
 
+import { createClient } from "@/lib/supabase/client"
 import { useEffect, useMemo, useState, useTransition, useRef, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,7 +21,8 @@ import { Package, Plus, Search, Eye, EyeOff, Trash2, Loader2, AlertCircle, Edit2
 import {
   fetchMyListings, createListing, setListingStatus, deleteListing,
   fetchCategoryTree, fetchMyGrants,
-  type MyListing, type PimGrant, getProductImages, createProductImage, selectThumbnail, updateProduct, fetchBrands, fetchMyListingById
+  type MyListing, type PimGrant, getProductImages, createProductImage, selectThumbnail, updateProduct, fetchBrands, fetchMyListingById,
+  fetchStorefrontCategoryLineageSpecs,
 } from "../storefront-actions"
 import { Database } from "@/types/supabase"
 import { type SpecNode } from "./spec-schema-builder"
@@ -44,11 +46,36 @@ const STATUS_LABELS: Record<string, string> = {
 type Cat = {
   uuid: string; cat_name: string | null; path_string: string | null
   level: number | null; is_platform: boolean
+  category_source: 'platform' | 'storefront'
+  spec_schema?: unknown
 }
+
+interface Category {
+  uuid: string
+  cat_name: string | null
+  slug: string | null
+  level: number | null
+  icon_url: string | null
+  spec_schema: SpecNode[] | null
+  path: string | null
+  path_string: string | null
+  created_at: string
+  is_root?: boolean | null
+  inner_cat_reference?: string | null
+  global_categories_uuid?: string | null
+}
+
 
 const fmt = (n: number, c = "MNT") => `${c === "MNT" ? "₮" : ""}${n.toLocaleString()}`
 
-export function MyProductsSection() {
+export function MyProductsSection({
+  selectedCategory,
+  onCategoryChange,
+}: {
+  selectedCategory?: string
+  onCategoryChange?: (uuid: string | undefined) => void
+} = {}) {
+
   const [listings, setListings] = useState<MyListing[]>([])
   const [cats, setCats] = useState<Cat[]>([])
   const [grants, setGrants] = useState<PimGrant[]>([])
@@ -56,6 +83,7 @@ export function MyProductsSection() {
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
+  const [categoryFilter, setCategoryFilter] = useState<string | undefined>(selectedCategory)
   const [createOpen, setCreateOpen] = useState(false)
   const [pending, startTransition] = useTransition()
 
@@ -81,7 +109,6 @@ export function MyProductsSection() {
       setListings(l)
       setCats(c as Cat[])
       setGrants(g)
-      console.log(l)
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load products")
     } finally {
@@ -90,6 +117,8 @@ export function MyProductsSection() {
   }
 
   useEffect(() => { reload() }, [])
+
+  useEffect(() => { setCategoryFilter(selectedCategory) }, [selectedCategory])
 
   useEffect(() => {
     if (refetchProduct) {
@@ -102,12 +131,19 @@ export function MyProductsSection() {
     }
   }, [refetchProduct])
 
+  const filterCat = useMemo(() =>
+    categoryFilter ? cats.find(c => c.uuid === categoryFilter) : undefined,
+  [categoryFilter, cats])
+
   const filtered = useMemo(() => listings.filter(p =>
     (statusFilter === "all" || p.status === statusFilter) &&
+    (!filterCat || !filterCat.path_string ||
+      (p.category_path_string ?? '') === filterCat.path_string ||
+      (p.category_path_string ?? '').startsWith(filterCat.path_string + '.')) &&
     (p.name.toLowerCase().includes(search.toLowerCase()) ||
       (p.sku ?? "").toLowerCase().includes(search.toLowerCase()) ||
       (p.category_path_string ?? "").toLowerCase().includes(search.toLowerCase()))
-  ), [listings, statusFilter, search])
+  ), [listings, statusFilter, search, filterCat])
 
   const counts = useMemo(() => ({
     all: listings.length,
@@ -188,6 +224,16 @@ export function MyProductsSection() {
         <CardHeader className="flex flex-row items-center justify-between pb-3">
           <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
             <Package className="h-4 w-4 text-indigo-500" /> My Listings
+            {filterCat && (
+              <span className="flex items-center gap-1 text-xs bg-violet-100 text-violet-700 px-2 py-0.5 rounded-full font-medium border border-violet-200">
+                {filterCat.cat_name}
+                <button
+                  type="button"
+                  className="leading-none ml-0.5 hover:text-violet-900 font-bold"
+                  onClick={() => { setCategoryFilter(undefined); onCategoryChange?.(undefined) }}
+                >×</button>
+              </span>
+            )}
           </CardTitle>
 
           <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -202,6 +248,7 @@ export function MyProductsSection() {
             </div>
 
             <AddProductDialog
+              selectedCategory={selectedCategory ?? null}
               onCreated={(product) =>
                 setListings(prev => [...(prev || []), product as MyListing])
               }
@@ -936,15 +983,19 @@ function normalizeSpecSchema(raw: unknown): SpecNode[] {
 }
 
 function AddProductDialog({
+  selectedCategory,
   onCreated,
   cats,
 }: {
+  selectedCategory: string | null
   onCreated: (product: MyListing) => void
   cats: Cat[]
 }) {
+
   const [open, setOpen] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [changeOrAddCat, setChangeOrAddCat] = useState<boolean>(!selectedCategory);
 
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
@@ -970,6 +1021,7 @@ function AddProductDialog({
   const [tagInput, setTagInput] = useState('')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [category, setCategory] = useState<string | null>(null)
+  const [catString, setCatString] = useState<Category | null>(null)
 
   const toSlug = (n: string) =>
     n.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
@@ -987,16 +1039,41 @@ function AddProductDialog({
     setSelectedFiles([]); setPreviewUrls([]); setThumbnailIndex(null)
     setSpecs({}); setInheritedSchema([]); setSpecErrors({})
     setTags([]); setTagInput(''); setSubmitError(null)
+    setCategory(null)
+    setChangeOrAddCat(!selectedCategory)
   }
 
   useEffect(() => {
-    if (!open) return
-    // fetchCategoryLineageSpecs(categoryUuid).then(ancestors => {
-    //   const merged = mergeSpecSchemas(ancestors.map(a => normalizeSpecSchema(a.spec_schema)))
-    //   setInheritedSchema(merged)
-    //   setSpecs({})
-    // })
-  }, [open])
+    if (!open || !category) { setInheritedSchema([]); setSpecs({}); setSpecErrors({}); return }
+    const cat = cats.find(c => c.uuid === category)
+    const fetchFn = cat?.category_source === 'storefront'
+      ? fetchStorefrontCategoryLineageSpecs
+      : fetchCategoryLineageSpecs
+    fetchFn(category).then(ancestors => {
+      const merged = mergeSpecSchemas(ancestors.map(a => normalizeSpecSchema(a.spec_schema)))
+      setInheritedSchema(merged)
+      setSpecs({})
+      setSpecErrors({})
+    })
+  }, [open, category, cats])
+
+  useEffect(() => {
+    const fetchCategory = async () => {
+      if (!selectedCategory) { setCatString(null); return }
+      const supabase = createClient()
+      const { data } = await supabase.from("storefront_categories").select("*").eq("uuid", selectedCategory).single()
+      setCatString(data || null)
+    }
+    fetchCategory()
+  }, [selectedCategory])
+
+  useEffect(() => {
+    if (!changeOrAddCat && selectedCategory) {
+      setCategory(selectedCategory)
+    } else if (changeOrAddCat) {
+      setCategory(null)
+    }
+  }, [changeOrAddCat, selectedCategory])
 
   const descriptionPreview = buildDescriptionPreview(inheritedSchema, specs)
 
@@ -1032,6 +1109,7 @@ function AddProductDialog({
 
     const fd = new FormData()
     fd.set('name', name)
+    if (slug) fd.set('slug', slug)
     if (sku) fd.set('sku', sku)
     fd.set('price', basePrice)
     if (discountPrice) fd.set('discount_price', discountPrice)
@@ -1040,6 +1118,11 @@ function AddProductDialog({
     if (brandUuid) fd.set('brand_uuid', brandUuid)
     if (category) fd.set('category_uuid', category)
     fd.set('condition', 'new')
+    fd.set('category_source', cats.find(c => c.uuid === category)?.category_source || 'platform')
+    fd.set('tags', JSON.stringify(tags))
+    fd.set('specs', JSON.stringify(specs))
+    if (thumbnailIndex !== null) fd.set('thumbnail_index', String(thumbnailIndex))
+    selectedFiles.forEach(f => fd.append('images', f))
 
     setIsLoading(true)
     setSubmitError(null)
@@ -1086,18 +1169,49 @@ function AddProductDialog({
                 </div>
               </div>
 
-              <div>
-                <Label className="text-xs text-muted-foreground">Category *</Label>
-                <Select value={category ?? ""} onValueChange={setCategory}>
-                  <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {cats.filter(c => (c.level ?? 0) >= 2).map(c => (
-                      <SelectItem key={c.uuid} value={c.uuid}>
-                        {c.path_string ?? c.cat_name}{!c.is_platform ? " (own)" : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <Label className="text-xs text-muted-foreground">Category *</Label>
+                  {catString && (
+                    <div className="flex rounded-full border border-blue-200 overflow-hidden text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setChangeOrAddCat(false)}
+                        className={`px-2.5 py-0.5 transition-colors ${
+                          !changeOrAddCat ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 hover:bg-blue-50'
+                        }`}
+                      >
+                        {catString.cat_name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChangeOrAddCat(true)}
+                        className={`px-2.5 py-0.5 transition-colors ${
+                          changeOrAddCat ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 hover:bg-blue-50'
+                        }`}
+                      >
+                        Change
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {!changeOrAddCat && catString ? (
+                  <p className="text-xs text-muted-foreground font-mono truncate px-1">
+                    {catString.path_string ?? catString.cat_name}
+                  </p>
+                ) : (
+                  <Select value={category ?? ""} onValueChange={setCategory}>
+                    <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {cats.filter(c => c.category_source === 'storefront' || (c.level ?? 0) >= 2).map(c => (
+                        <SelectItem key={c.uuid} value={c.uuid}>
+                          {c.path_string ?? c.cat_name}
+                          {c.category_source === 'storefront' ? ' 🏪' : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

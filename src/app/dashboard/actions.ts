@@ -614,73 +614,62 @@ export async function deleteOrderItem(formData: FormData) {
 }
 
 // ─── Categories ──────────────────────────────────────────────────────────────
+async function resolveParentPath(
+  supabase: SupabaseClient<Database>,
+  parentUuid: string | null,
+  isGlobalParent: boolean,
+  leafSlug: string
+): Promise<{ path: string; path_string: string; level: number }> {
+  if (!parentUuid) {
+    return { path: leafSlug, path_string: leafSlug, level: 1 }
+  }
+  const table = isGlobalParent ? 'categories' : 'storefront_categories'
+  const { data: parent } = await supabase
+    .from(table as 'categories')
+    .select('path, path_string, level')
+    .eq('uuid', parentUuid)
+    .single()
+  if (!parent) {
+    return { path: leafSlug, path_string: leafSlug, level: 1 }
+  }
+  return {
+    path: parent.path ? `${parent.path}.${leafSlug}` : leafSlug,
+    path_string: parent.path_string ? `${parent.path_string}.${leafSlug}` : leafSlug,
+    level: (parent.level ?? 0) + 1,
+  }
+}
+
 export async function createCategory(formData: FormData) {
   const supabase = await createClient()
 
   const cat_name = formData.get('cat_name') as string
-  const full_slug = formData.get('full_slug') as string || null
-  const slug = formData.get('slug') as string
+  const leafSlug = formData.get('slug') as string
+  const fullSlug = (formData.get('full_slug') as string) || leafSlug
   const parent_uuid = (formData.get('parent_uuid') as string) || null
   const icon_url = (formData.get('icon_url') as string) || null
   const spec_schema_raw = formData.get('spec_schema') as string | null
   const brand_uuids_raw = formData.get('brand_uuids') as string | null
   const store_front_uuid = formData.get('store') as string | null
-  const global_categories_uuid = formData.get('global_categories_uuid') as string | null
-  const is_root = formData.get('is_root') as string
+  const is_global_parent = formData.get('is_root') === 'true'
 
-  let path = slug
-  let path_string = cat_name
-  let level = 0
-
-  if (parent_uuid) {
-    const { data: parent } = await supabase
-      .from('storefront_categories')
-      .select('path, path_string, level')
-      .eq('uuid', parent_uuid)
-      .single()
-    if (parent) {
-      path = parent.path ? `${parent.path}.${slug}` : slug
-      path_string = parent.path_string
-        ? `${parent.path_string}.${slug}`
-        : slug
-      level = (parent.level ?? 0) + 1
-    } 
-
-    if (is_root == 'true') {
-      const { data: rootParent } = await supabase
-      .from('categories')
-      .select('path, path_string, level')
-      .eq('uuid', parent_uuid)
-      .single()
-        if (rootParent) {
-        path = rootParent.path ? `${rootParent.path}.${slug}` : slug
-        path_string = rootParent.path_string
-          ? `${rootParent.path_string}.${slug}`
-          : slug
-        level = (rootParent.level ?? 0) + 1
-      } 
-    }
-    
-  } else {
-    path = slug
-    path_string = slug
-    level = 1
-  }
-
+  const { path, path_string, level } = await resolveParentPath(
+    supabase, parent_uuid, is_global_parent, leafSlug
+  )
   const spec_schema = spec_schema_raw ? JSON.parse(spec_schema_raw) : null
 
   const { data: category, error } = await supabase
     .from('storefront_categories')
     .insert({
       cat_name,
-      slug: parent_uuid ? full_slug : slug,
+      slug: parent_uuid ? fullSlug : leafSlug,
       path,
       path_string,
       level,
       icon_url,
       spec_schema,
       created_by_storefront_uuid: store_front_uuid,
-      global_categories_uuid: is_root == 'true' ? global_categories_uuid : null,
+      global_categories_uuid: is_global_parent && parent_uuid ? parent_uuid : null,
+      inner_cat_reference: !is_global_parent && parent_uuid ? parent_uuid : null,
     })
     .select('uuid')
     .single()
@@ -700,8 +689,7 @@ export async function createCategory(formData: FormData) {
       if (linkErr) throw new Error(linkErr.message)
     }
   }
-
-  revalidatePath('/dashboard')
+  return category
 }
 
 export async function updateCategory(formData: FormData) {
@@ -709,57 +697,45 @@ export async function updateCategory(formData: FormData) {
 
   const uuid = formData.get('uuid') as string
   const cat_name = formData.get('cat_name') as string
-  const slug = formData.get('slug') as string
-  const fullSlug = formData.get('full_slug') as string
+  const leafSlug = formData.get('slug') as string
+  const fullSlug = (formData.get('full_slug') as string) || leafSlug
   const parent_uuid = (formData.get('parent_uuid') as string) || null
   const icon_url = (formData.get('icon_url') as string) || null
   const spec_schema_raw = formData.get('spec_schema') as string | null
   const brand_uuids_raw = formData.get('brand_uuids') as string | null
+  const is_global_parent = formData.get('is_root') === 'true'
 
-  let path = slug
-  let path_string = cat_name
-  let level = 0
+  const { data: oldRecord } = await supabase
+    .from('storefront_categories')
+    .select('path, path_string, slug, level')
+    .eq('uuid', uuid)
+    .single()
 
-  if (parent_uuid) {
-    const { data: parent } = await supabase
-      .from('categories')
-      .select('path, path_string, level')
-      .eq('uuid', parent_uuid)
-      .single()
-
-    if (parent) {
-      path = parent.path ? `${parent.path}.${slug}` : slug
-      path_string = parent.path_string
-        ? `${parent.path_string}.${slug}`
-        : slug
-      level = (parent.level ?? 0) + 1
-    }
-  } else {
-    path = slug
-    path_string = slug
-    level = 1
-  }
-
+  const { path, path_string, level } = await resolveParentPath(
+    supabase, parent_uuid, is_global_parent, leafSlug
+  )
   const spec_schema = spec_schema_raw ? JSON.parse(spec_schema_raw) : null
-  
+  const newSlug = parent_uuid ? fullSlug : leafSlug
+
   const { error } = await supabase
-    .from('categories')
+    .from('storefront_categories')
     .update({
       cat_name,
-      slug: fullSlug,
+      slug: newSlug,
       path,
       path_string,
       level,
       icon_url,
       spec_schema,
+      global_categories_uuid: is_global_parent && parent_uuid ? parent_uuid : null,
+      inner_cat_reference: !is_global_parent && parent_uuid ? parent_uuid : null,
     })
     .eq('uuid', uuid)
 
   if (error) throw new Error(error.message)
 
-  // Rebuild brand_categories links
-  await supabase.from('brand_categories').delete().eq('category_id', uuid)
-
+  // Rebuild brand links
+  await supabase.from('storefront_brand_categories').delete().eq('category_id', uuid)
   if (brand_uuids_raw) {
     const brand_uuids: string[] = JSON.parse(brand_uuids_raw)
     if (brand_uuids.length > 0) {
@@ -768,40 +744,34 @@ export async function updateCategory(formData: FormData) {
         category_id: uuid,
       }))
       const { error: linkErr } = await supabase
-        .from('brand_categories')
+        .from('storefront_brand_categories')
         .insert(links)
       if (linkErr) throw new Error(linkErr.message)
     }
   }
 
-  // Update children paths if this category is a parent
-  const { data: children } = await supabase
-    .from('categories')
-    .select('uuid, slug, cat_name, path, level')
-    .like('path', `${path}.%`)
+  // Cascade path/slug updates to all descendants
+  // NOTE: path is ltree — PostgREST cannot use LIKE on ltree columns.
+  // Use path_string (plain text) for the filter instead.
+  if (oldRecord?.path_string && oldRecord.path_string !== path_string) {
+    const { data: children } = await supabase
+      .from('storefront_categories')
+      .select('uuid, slug, path, path_string, level')
+      .like('path_string', `${oldRecord.path_string}.%`)
 
-  if (children && children.length > 0) {
-    for (const child of children) {
-      const oldParentPath = child.path?.substring(
-        0,
-        child.path.lastIndexOf('.')
-      )
-      if (oldParentPath !== undefined) {
-        const newChildPath = child.path?.replace(oldParentPath, path) ?? null
-        const newChildPathString = newChildPath
-          ? newChildPath
-              .split('.')
-              .map(
-                (seg: string) =>
-                  children.find((c) => c.slug === seg)?.cat_name ?? seg
-              )
-              .join('.')
-          : null
+    if (children && children.length > 0) {
+      const oldPrefix = oldRecord.path_string + '.'
+      const newPrefix = path_string + '.'
+      const oldSlugPrefix = oldRecord.path_string.replaceAll('.', '-') + '-'
+      const newSlugPrefix = path_string.replaceAll('.', '-') + '-'
+      for (const child of children) {
         await supabase
-          .from('categories')
+          .from('storefront_categories')
           .update({
-            path: newChildPath,
-            path_string: newChildPathString,
+            path: child.path_string!.replace(oldPrefix, newPrefix),
+            path_string: child.path_string!.replace(oldPrefix, newPrefix),
+            slug: child.slug!.replace(oldSlugPrefix, newSlugPrefix),
+            level: level + (child.level! - (oldRecord.level ?? 1)),
           })
           .eq('uuid', child.uuid)
       }

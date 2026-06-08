@@ -32,6 +32,7 @@ type TabKey = (typeof TABS)[number]["key"]
 
 export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<TabKey>("home")
+  const [selectedCategory, setSelectedCategory] = useState<string | undefined>(undefined)
 
   return (
     <div className="flex min-h-screen">
@@ -109,8 +110,8 @@ export default function DashboardPage() {
 
         <div className="p-6">
           {activeTab === "home"        && <DashboardHomeSection />}
-          {activeTab === "products"    && <MyProductsSection />}
-          {activeTab === "catalogue"   && <MyCatalogueSection />}
+          {activeTab === "products"    && <MyProductsSection selectedCategory={selectedCategory} onCategoryChange={setSelectedCategory} />}
+          {activeTab === "catalogue"   && <MyCatalogueSection onSelectCategory={(uuid) => { setSelectedCategory(uuid); setActiveTab("products") }} />}
           {activeTab === "spec-editor" && <SpecEditorSection />}
           {activeTab === "media"       && <MediaManagerSection />}
           {activeTab === "orders"      && <StorefrontOrdersSection />}

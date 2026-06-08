@@ -214,20 +214,97 @@ function slugify(name: string): string {
   ) + '-' + Math.random().toString(36).slice(2, 7)
 }
 
+type SpecNodeLike = { key: string; label: string; type: string; required: boolean; options?: string[]; children?: SpecNodeLike[] }
+
+function normalizeSchemaForServer(raw: unknown): SpecNodeLike[] {
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw as SpecNodeLike[]
+  const obj = raw as Record<string, unknown>
+  if (!Array.isArray(obj.attribute_groups)) return []
+  return (obj.attribute_groups as Array<{ group_name?: string; attributes?: SpecNodeLike[] }>)
+    .flatMap(g => g.attributes ?? [])
+}
+
+function generateDescription(schema: SpecNodeLike[], specs: Record<string, unknown>, prefix = ''): string {
+  const parts: string[] = []
+  for (const node of schema) {
+    const fullKey = prefix ? `${prefix}.${node.key}` : node.key
+    if (node.type === 'group' && node.children?.length) {
+      const child = generateDescription(node.children, specs, fullKey)
+      if (child) parts.push(child)
+    } else {
+      const val = specs[fullKey]
+      if (val === undefined || val === null || val === '' || val === false) continue
+      parts.push(val === true ? `${node.label}: ✓` : `${node.label}: ${val}`)
+    }
+  }
+  return parts.join(' • ')
+}
+
+/** Spec schema lineage from storefront_categories (+ linked global category ancestors). */
+export async function fetchStorefrontCategoryLineageSpecs(catUuid: string) {
+  const supabase = await createClient()
+
+  const { data: cat } = await supabase
+    .from('storefront_categories')
+    .select('path, spec_schema, global_categories_uuid')
+    .eq('uuid', catUuid)
+    .single()
+
+  if (!cat?.path) return []
+
+  const pathStr = cat.path as string
+  const pathParts = pathStr.split('.')
+  const ancestorPaths = pathParts.map((_, i) => pathParts.slice(0, i + 1).join('.'))
+
+  const sfPromise = supabase
+    .from('storefront_categories')
+    .select('spec_schema, level, cat_name')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .in('path', ancestorPaths as any)
+    .order('level')
+
+  const globalPromise = cat.global_categories_uuid
+    ? supabase
+        .from('categories')
+        .select('path, spec_schema, level, cat_name')
+        .eq('uuid', cat.global_categories_uuid)
+        .single()
+        .then(async ({ data: globalCat }) => {
+          if (!globalCat?.path) return []
+          const gPath = globalCat.path as string
+          const gParts = gPath.split('.')
+          const gAncestorPaths = gParts.map((_, i) => gParts.slice(0, i + 1).join('.'))
+          const { data } = await supabase
+            .from('categories')
+            .select('spec_schema, level, cat_name')
+            .in('path', gAncestorPaths)
+            .order('level')
+          return data ?? []
+        })
+    : Promise.resolve([])
+
+  const [sfRes, globalAncestors] = await Promise.all([sfPromise, globalPromise])
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return [...(globalAncestors as any[]), ...(sfRes.data ?? [])]
+}
+
 /**
  * Add a product to the storefront's catalogue.
- * If `existing_product_uuid` is provided, we just create a new listing (offer) on a
- * canonical product (comparator case). Otherwise we author a new canonical product
- * (gated by RLS + governance grant) and create the listing.
+ * Supports: category_source ('platform'|'storefront'), tags, specs, image uploads.
+ * If `existing_product_uuid` is provided, creates a new listing on an existing canonical product.
+ * Otherwise authors a new canonical product (gated by RLS + governance grant) and creates the listing.
  */
 export async function createListing(formData: FormData) {
   const supabase = await createClient()
   const sf = await getCurrentStorefront()
   if (!sf) throw new Error('No storefront for current user')
-  
+
   const existingProductUuid = (formData.get('existing_product_uuid') as string) || null
   const name = (formData.get('name') as string) || ''
+  const slug_raw = (formData.get('slug') as string) || ''
   const category_uuid = (formData.get('category_uuid') as string) || null
+  const category_source = ((formData.get('category_source') as string) || 'platform') as 'platform' | 'storefront'
   const brand_uuid = (formData.get('brand_uuid') as string) || null
   const price = parseFloat(formData.get('price') as string)
   const discount_raw = formData.get('discount_price') as string | null
@@ -235,41 +312,114 @@ export async function createListing(formData: FormData) {
   const currency = (formData.get('currency') as string) || 'MNT'
   const stock_quantity = parseInt(formData.get('stock_quantity') as string) || 0
   const condition = ((formData.get('condition') as string) || 'new') as ListingCondition
-  const description = (formData.get('description') as string) || null
+  const description_override = (formData.get('description') as string) || null
   const warranty_raw = formData.get('warranty_months') as string | null
   const warranty_months = warranty_raw ? parseInt(warranty_raw) : null
+  const tags_raw = formData.get('tags') as string | null
+  const specs_raw = formData.get('specs') as string | null
+  const thumbnail_index_raw = formData.get('thumbnail_index') as string | null
+
+  const tags: string[] = tags_raw ? JSON.parse(tags_raw) : []
+  const specs: Record<string, unknown> = specs_raw ? JSON.parse(specs_raw) : {}
 
   if (!Number.isFinite(price) || price < 0) throw new Error('Valid price required')
 
   let productUuid = existingProductUuid
 
-  // Author a new canonical product when listing something not yet in the catalogue
   if (!productUuid) {
     if (!name) throw new Error('Product name required')
     if (!category_uuid) throw new Error('Category required')
 
-    const { data: cat } = await supabase
-      .from('categories')
-      .select('path, path_string')
-      .eq('uuid', category_uuid)
-      .single()
+    // Resolve category path from correct table
+    let category_path: string | null = null
+    let category_path_string: string | null = null
 
+    if (category_source === 'storefront') {
+      const { data: cat } = await supabase
+        .from('storefront_categories')
+        .select('path, path_string')
+        .eq('uuid', category_uuid)
+        .single()
+      category_path = (cat?.path as string) ?? null
+      category_path_string = cat?.path_string ?? null
+    } else {
+      const { data: cat } = await supabase
+        .from('categories')
+        .select('path, path_string')
+        .eq('uuid', category_uuid)
+        .single()
+      category_path = (cat?.path as string) ?? null
+      category_path_string = cat?.path_string ?? null
+    }
+
+    // Build description from spec schema + filled specs
+    let description: string | null = description_override
+    if (category_uuid && Object.keys(specs).length > 0) {
+      let ancestors: { spec_schema: unknown }[] = []
+      if (category_source === 'storefront') {
+        ancestors = await fetchStorefrontCategoryLineageSpecs(category_uuid)
+      } else {
+        const { data: cat } = await supabase.from('categories').select('path').eq('uuid', category_uuid).single()
+        if (cat?.path) {
+          const pathParts = (cat.path as string).split('.')
+          const ancestorPaths = pathParts.map((_, i) => pathParts.slice(0, i + 1).join('.'))
+          const { data } = await supabase.from('categories').select('spec_schema, level, cat_name').in('path', ancestorPaths).order('level')
+          ancestors = data ?? []
+        }
+      }
+      const mergedSchema = ancestors
+        .flatMap(a => normalizeSchemaForServer(a.spec_schema))
+        .reduce((acc: SpecNodeLike[], node) => {
+          if (!acc.find(n => n.key === node.key)) acc.push(node)
+          return acc
+        }, [])
+      const desc = generateDescription(mergedSchema, specs)
+      if (desc) description = desc
+    }
+
+    // Upload images to store_fronts_products_images bucket
     const newProductUuid = crypto.randomUUID()
+    const imageFiles = formData.getAll('images') as File[]
+    const uploadedUrls: string[] = []
+
+    for (const file of imageFiles) {
+      if (!file || file.size === 0) continue
+      const ext = file.name.split('.').pop() || 'jpg'
+      const filePath = `listings/${newProductUuid}/${Date.now()}-${Math.random().toString(36).slice(7)}.${ext}`
+      const { error: uploadErr } = await supabase.storage
+        .from('store_fronts_products_images')
+        .upload(filePath, file, { upsert: true })
+      if (!uploadErr) {
+        const { data: { publicUrl } } = supabase.storage
+          .from('store_fronts_products_images')
+          .getPublicUrl(filePath)
+        uploadedUrls.push(publicUrl)
+      }
+    }
+
+    const thumbnailUrl = thumbnail_index_raw !== null
+      ? (uploadedUrls[parseInt(thumbnail_index_raw)] ?? null)
+      : null
+
     const { error: prodErr } = await supabase
       .from('products')
       .insert({
         uuid: newProductUuid,
         name,
-        slug: slugify(name),
+        slug: slug_raw || slugify(name),
         base_price: price,
         discount_price,
         currency_text: currency,
         stock_quantity,
         brand_uuid,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        category_path: (cat?.path as any) ?? null,
-        category_path_string: cat?.path_string ?? null,
+        category_path: (category_path as any) ?? null,
+        category_path_string: category_path_string ?? null,
+        specs,
         description,
+        tags: tags.length > 0 ? tags : null,
+        thumbnail_url: thumbnailUrl,
+        images_url: uploadedUrls.length > 0 ? uploadedUrls : null,
         created_by_entity_type: 'store_front',
         created_by_storefront_uuid: sf.uuid,
       })
@@ -288,21 +438,19 @@ export async function createListing(formData: FormData) {
       currency,
       stock_quantity,
       condition,
-      description,
+      description: description_override,
       warranty_months,
       status: 'draft',
     })
     .select('*')
     .single()
 
-  const { data: listingUuid, error: listingErr } = await supabase
-    .from('products')
-    .update({
-      listing_uuid: listing?.uuid
-    })
-    .eq('uuid', productUuid)
-
   if (listErr) throw new Error(listErr.message)
+
+  await supabase
+    .from('products')
+    .update({ listing_uuid: listing?.uuid })
+    .eq('uuid', productUuid)
 
   revalidatePath('/dashboard')
   return listing
@@ -437,17 +585,33 @@ export async function fetchStorefrontStats() {
   }
 }
 
-/** Category tree the storefront can use: platform catalogue + its own extensions. */
+/** Category tree the storefront can use: platform catalogue + its own storefront categories. */
 export async function fetchCategoryTree() {
   const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('categories')
-    .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, created_by_storefront_uuid, spec_schema')
-    .eq('is_active', true)
-    .order('path_string', { ascending: true })
+  const sf = await getCurrentStorefront()
 
-  if (error) throw new Error(error.message)
-  return data ?? []
+  const [platformRes, sfRes] = await Promise.all([
+    supabase
+      .from('categories')
+      .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, spec_schema')
+      .eq('is_active', true)
+      .order('path_string', { ascending: true }),
+    sf
+      ? supabase
+          .from('storefront_categories')
+          .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, spec_schema')
+          .eq('is_active', true)
+          .order('path_string', { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+  ])
+
+  if (platformRes.error) throw new Error(platformRes.error.message)
+
+  const platform = (platformRes.data ?? []).map(c => ({ ...c, category_source: 'platform' as const }))
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const storefront = ((sfRes as any).data ?? []).map((c: any) => ({ ...c, category_source: 'storefront' as const }))
+
+  return [...platform, ...storefront]
 }
 
 export type StaffMember = {
