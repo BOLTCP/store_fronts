@@ -178,10 +178,10 @@ export function MyProductsSection({
     if (fDescription) fd.set("description", fDescription)
     startTransition(async () => {
       try {
-        await createListing(fd)
+        const product = await createListing(fd)
+        setListings(prev => [...prev, product as MyListing])
         setCreateOpen(false)
         setFName(""); setFCategory(""); setFPrice(""); setFDiscount(""); setFStock(""); setFCondition("new"); setFDescription("")
-        await reload()
       } catch (e) {
         setFormErr(e instanceof Error ? e.message : "Failed to create product")
       }
@@ -393,7 +393,7 @@ export function ProductEditDialog({
   const [imagesUrl, setImagesUrl] = useState<string[]>(product?.images_url || [])
   const [brandChange, setBrandChange] = useState<string | null>(null)
   const [removeBrand, setRemoveBrand] = useState<boolean>(false)
-
+  console.log(product);
   if (!product) return null
 
   const fetchProductImagesFromDb = async (product: MyListing) => {
@@ -1128,7 +1128,7 @@ function AddProductDialog({
     setSubmitError(null)
     try {
       const product = await createListing(fd)
-
+      console.log(product);
       onCreated(product as MyListing)
       setOpen(false)
       resetForm()

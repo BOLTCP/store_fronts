@@ -776,6 +776,32 @@ export async function updateCategory(formData: FormData) {
           .eq('uuid', child.uuid)
       }
     }
+
+    // Cascade path updates to products whose category_path_string falls under the moved subtree
+    const oldPs = oldRecord.path_string
+    const newPs = path_string
+    const { data: exactProducts } = await supabase
+      .from('products')
+      .select('uuid, category_path_string')
+      .eq('category_path_string', oldPs)
+    const { data: descendantProducts } = await supabase
+      .from('products')
+      .select('uuid, category_path_string')
+      .like('category_path_string', `${oldPs}.%`)
+    const affectedProducts = [...(exactProducts ?? []), ...(descendantProducts ?? [])]
+    for (const product of affectedProducts) {
+      const updatedPathString = product.category_path_string === oldPs
+        ? newPs
+        : newPs + product.category_path_string!.slice(oldPs.length)
+      await supabase
+        .from('products')
+        .update({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          category_path: updatedPathString as any,
+          category_path_string: updatedPathString,
+        })
+        .eq('uuid', product.uuid)
+    }
   }
 
   revalidatePath('/dashboard')
@@ -880,12 +906,13 @@ export async function moveCategoryParent(formData: FormData) {
 
   const { data: cat } = await supabase
     .from('categories')
-    .select('uuid, cat_name, slug, path, level')
+    .select('uuid, cat_name, slug, path, path_string, level')
     .eq('uuid', uuid)
     .single()
   if (!cat) throw new Error('Category not found')
 
   const oldPath = cat.path as string
+  const oldPathString = (cat.path_string ?? oldPath) as string
 
   let newPath = cat.slug!
   let newPathString = cat.slug!
@@ -940,6 +967,32 @@ export async function moveCategoryParent(formData: FormData) {
           level: (desc.level ?? 0) + depthDiff,
         })
         .eq('uuid', desc.uuid)
+    }
+  }
+
+  // Cascade path updates to products whose category_path_string falls under the moved subtree
+  if (oldPathString && oldPathString !== newPathString) {
+    const { data: exactProducts } = await supabase
+      .from('products')
+      .select('uuid, category_path_string')
+      .eq('category_path_string', oldPathString)
+    const { data: descendantProducts } = await supabase
+      .from('products')
+      .select('uuid, category_path_string')
+      .like('category_path_string', `${oldPathString}.%`)
+    const affectedProducts = [...(exactProducts ?? []), ...(descendantProducts ?? [])]
+    for (const product of affectedProducts) {
+      const updatedPathString = product.category_path_string === oldPathString
+        ? newPathString
+        : newPathString + product.category_path_string!.slice(oldPathString.length)
+      await supabase
+        .from('products')
+        .update({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          category_path: updatedPathString as any,
+          category_path_string: updatedPathString,
+        })
+        .eq('uuid', product.uuid)
     }
   }
 

@@ -318,6 +318,7 @@ export async function createListing(formData: FormData) {
   const tags_raw = formData.get('tags') as string | null
   const specs_raw = formData.get('specs') as string | null
   const thumbnail_index_raw = formData.get('thumbnail_index') as string | null
+  const sku = formData.get('sku') as string | null
 
   const tags: string[] = tags_raw ? JSON.parse(tags_raw) : []
   const specs: Record<string, unknown> = specs_raw ? JSON.parse(specs_raw) : {}
@@ -412,6 +413,7 @@ export async function createListing(formData: FormData) {
         currency_text: currency,
         stock_quantity,
         brand_uuid,
+        sku: sku,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         category_path: (category_path as any) ?? null,
         category_path_string: category_path_string ?? null,
@@ -452,8 +454,48 @@ export async function createListing(formData: FormData) {
     .update({ listing_uuid: listing?.uuid })
     .eq('uuid', productUuid)
 
+  const { data: full, error: fetchErr } = await supabase
+    .from('listings')
+    .select(`
+      uuid, product_uuid, price, discount_price, currency, stock_quantity,
+      status, condition, sold_count, created_at,
+      products!inner (
+        name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
+        brands ( brand_name, uuid, slug )
+      )
+    `)
+    .eq('uuid', listing!.uuid)
+    .single()
+
+  if (fetchErr || !full) throw new Error(fetchErr?.message ?? 'Failed to fetch created listing')
+
+  const _p = Array.isArray(full.products) ? full.products[0] : full.products
+  const _brand = _p?.brands ? (Array.isArray(_p.brands) ? _p.brands[0] : _p.brands) : null
+
   revalidatePath('/dashboard')
-  return listing
+  return {
+    listing_uuid: full.uuid,
+    product_uuid: full.product_uuid,
+    name: _p?.name ?? '—',
+    sku: _p?.sku ?? null,
+    slug: _p?.slug ?? null,
+    thumbnail_url: _p?.thumbnail_url ?? null,
+    category_path_string: _p?.category_path_string ?? null,
+    brand_name: _brand?.brand_name ?? null,
+    price: Number(full.price),
+    discount_price: full.discount_price != null ? Number(full.discount_price) : null,
+    currency: full.currency,
+    stock_quantity: full.stock_quantity,
+    status: full.status,
+    condition: full.condition,
+    sold_count: full.sold_count,
+    moderation_status: (_p?.moderation_status as string) ?? 'approved',
+    created_at: full.created_at,
+    images_url: [],
+    products: full['products'],
+    brand_uuid: _brand?.uuid,
+    brand_slug: _brand?.slug,
+  } as MyListing
 }
 
 export async function updateListing(formData: FormData) {

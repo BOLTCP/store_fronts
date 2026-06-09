@@ -174,6 +174,7 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
     setGlobalCategories(globalCatRes.data ?? [])
   }, [])
 
+
   useEffect(() => {
     let mounted = true
     fetchData().then(() => {
