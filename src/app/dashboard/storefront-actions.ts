@@ -12,9 +12,16 @@ export type CurrentStorefront = {
   store_name: string | null
   business_name: string | null
   contact: string | null
+  email: string | null
+  website_url: string | null
   thumbnail_url: string | null
+  banner_url: string | null
+  tagline: string | null
+  description: string | null
+  intro_video_url: string | null
   membership_type: string | null
   role_key: string | null
+  user_pfp_url: string | null
 }
 
 export type PimGrant = {
@@ -47,6 +54,7 @@ export type MyListing = {
   sold_count: number
   moderation_status: string
   created_at: string
+  updated_at?: string
   images_url: string[]
   slug?: string
   brand_uuid?: string
@@ -59,13 +67,21 @@ export async function getCurrentStorefront(): Promise<CurrentStorefront | null> 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return null
 
-  const { data: member } = await supabase
-    .from('storefront_members')
-    .select('role_key, storefront_uuid, store_front:storefront_uuid (uuid, store_name, business_name, contact, thumbnail_url, membership_type)')
-    .eq('user_uuid', user.id)
-    .eq('is_active', true)
-    .maybeSingle()
+  const [memberRes, profileRes] = await Promise.all([
+    supabase
+      .from('storefront_members')
+      .select('role_key, storefront_uuid, store_front:storefront_uuid (uuid, store_name, business_name, contact, email, website_url, thumbnail_url, banner_url, tagline, description, intro_video_url, membership_type)')
+      .eq('user_uuid', user.id)
+      .eq('is_active', true)
+      .maybeSingle(),
+    supabase
+      .from('profiles')
+      .select('pfp_url')
+      .eq('uuid', user.id)
+      .maybeSingle(),
+  ])
 
+  const member = memberRes.data
   if (!member?.store_front) return null
   // store_front may come back as object (single FK)
   const sf = Array.isArray(member.store_front) ? member.store_front[0] : member.store_front
@@ -76,9 +92,16 @@ export async function getCurrentStorefront(): Promise<CurrentStorefront | null> 
     store_name: sf.store_name,
     business_name: sf.business_name,
     contact: sf.contact,
+    email: (sf as Record<string, unknown>).email as string | null ?? null,
+    website_url: (sf as Record<string, unknown>).website_url as string | null ?? null,
     thumbnail_url: sf.thumbnail_url,
+    banner_url: (sf as Record<string, unknown>).banner_url as string | null ?? null,
+    tagline: (sf as Record<string, unknown>).tagline as string | null ?? null,
+    description: (sf as Record<string, unknown>).description as string | null ?? null,
+    intro_video_url: (sf as Record<string, unknown>).intro_video_url as string | null ?? null,
     membership_type: sf.membership_type as string | null,
     role_key: member.role_key,
+    user_pfp_url: profileRes.data?.pfp_url ?? null,
   }
 }
 
@@ -118,7 +141,7 @@ export async function fetchMyListings(): Promise<MyListing[]> {
     .from('listings')
     .select(`
       uuid, product_uuid, price, discount_price, currency, stock_quantity,
-      status, condition, sold_count, created_at,
+      status, condition, sold_count, created_at, updated_at,
       products!inner (
         name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
         brands ( brand_name, uuid, slug )
@@ -150,6 +173,7 @@ export async function fetchMyListings(): Promise<MyListing[]> {
       sold_count: l.sold_count,
       moderation_status: (p?.moderation_status as string) ?? 'approved',
       created_at: l.created_at,
+      updated_at: l.updated_at ?? undefined,
       images_url: [],
       products: l['products'],
       brand_uuid: brand?.uuid,
@@ -166,7 +190,7 @@ export async function fetchMyListingById(productUuid: string) {
       .from('listings')
       .select(`
         uuid, product_uuid, price, discount_price, currency, stock_quantity,
-        status, condition, sold_count, created_at,
+        status, condition, sold_count, created_at, updated_at,
         products!inner (
           name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
           brands ( brand_name, uuid, slug)
@@ -195,6 +219,7 @@ export async function fetchMyListingById(productUuid: string) {
       sold_count: data?.sold_count,
       moderation_status: (p?.moderation_status as string) ?? 'approved',
       created_at: data?.created_at,
+      updated_at: data?.updated_at ?? undefined,
       images_url: [],
       products: data?.products,
       brand_uuid: brand?.uuid,
@@ -458,7 +483,7 @@ export async function createListing(formData: FormData) {
     .from('listings')
     .select(`
       uuid, product_uuid, price, discount_price, currency, stock_quantity,
-      status, condition, sold_count, created_at,
+      status, condition, sold_count, created_at, updated_at,
       products!inner (
         name, sku, thumbnail_url, slug, category_path_string, moderation_status, brand_uuid,
         brands ( brand_name, uuid, slug )
@@ -491,6 +516,7 @@ export async function createListing(formData: FormData) {
     sold_count: full.sold_count,
     moderation_status: (_p?.moderation_status as string) ?? 'approved',
     created_at: full.created_at,
+    updated_at: full.updated_at ?? undefined,
     images_url: [],
     products: full['products'],
     brand_uuid: _brand?.uuid,
@@ -641,7 +667,7 @@ export async function fetchCategoryTree() {
     sf
       ? supabase
           .from('storefront_categories')
-          .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, spec_schema')
+          .select('uuid, cat_name, slug, path_string, level, sort_order, is_platform, spec_schema, created_by_storefront_uuid')
           .eq('is_active', true)
           .order('path_string', { ascending: true })
       : Promise.resolve({ data: [], error: null }),
@@ -716,21 +742,61 @@ export async function setStaffActive(uuid: string, isActive: boolean) {
 /** Update the public-facing storefront profile. */
 export async function updateStorefrontProfile(formData: FormData) {
   const supabase = await createClient()
-  const sf = await getCurrentStorefront()
-  if (!sf) throw new Error('No storefront for current user')
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Not authenticated')
+
+  const { data: member } = await supabase
+    .from('storefront_members')
+    .select('storefront_uuid')
+    .eq('user_uuid', user.id)
+    .eq('is_active', true)
+    .maybeSingle()
+  if (!member?.storefront_uuid) throw new Error('No storefront for current user')
 
   const patch: Database['public']['Tables']['store_front']['Update'] = {}
   if (formData.get('store_name') != null) patch.store_name = (formData.get('store_name') as string) || null
   if (formData.get('business_name') != null) patch.business_name = (formData.get('business_name') as string) || null
   if (formData.get('contact') != null) patch.contact = (formData.get('contact') as string) || null
+  if (formData.get('email') != null) patch.email = (formData.get('email') as string) || null
+  if (formData.get('website_url') != null) patch.website_url = (formData.get('website_url') as string) || null
   if (formData.get('thumbnail_url') != null) patch.thumbnail_url = (formData.get('thumbnail_url') as string) || null
+  if (formData.get('banner_url') != null) patch.banner_url = (formData.get('banner_url') as string) || null
+  if (formData.get('tagline') != null) patch.tagline = (formData.get('tagline') as string) || null
+  if (formData.get('description') != null) patch.description = (formData.get('description') as string) || null
+  if (formData.get('intro_video_url') != null) patch.intro_video_url = (formData.get('intro_video_url') as string) || null
 
+  console.log(patch)
   const { error } = await supabase
     .from('store_front')
     .update(patch)
-    .eq('uuid', sf.uuid)
+    .eq('uuid', member.storefront_uuid)
   if (error) throw new Error(error.message)
   revalidatePath('/dashboard')
+}
+
+/** Upload a storefront branding asset (pfp/banner/video) to the storefront_assets bucket. */
+export async function uploadStorefrontAsset(formData: FormData): Promise<{ url: string }> {
+  const supabase = await createClient()
+  const sf = await getCurrentStorefront()
+  if (!sf) throw new Error('No storefront for current user')
+
+  const file = formData.get('file') as File
+  const assetType = (formData.get('asset_type') as string) || 'misc'
+  if (!file || file.size === 0) throw new Error('No file provided')
+
+  const ext = file.name.split('.').pop() || 'bin'
+  const filePath = `${sf.uuid}/${assetType}/${Date.now()}.${ext}`
+
+  const { error: uploadErr } = await supabase.storage
+    .from('storefront_assets')
+    .upload(filePath, file, { upsert: true })
+  if (uploadErr) throw new Error(uploadErr.message)
+
+  const { data: { publicUrl } } = supabase.storage
+    .from('storefront_assets')
+    .getPublicUrl(filePath)
+
+  return { url: publicUrl }
 }
 
 /** Extend the platform catalogue under a granted subtree (PIM inheritance). */

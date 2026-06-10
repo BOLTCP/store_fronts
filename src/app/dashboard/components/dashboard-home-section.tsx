@@ -1,20 +1,22 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useCallback } from "react"
+import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   TrendingUp, ShoppingCart, Package, DollarSign,
-  AlertTriangle, Crown, ArrowUpRight, Loader2,
+  AlertTriangle, Crown, ArrowUpRight, Loader2, Edit2,
 } from "lucide-react"
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts"
 import {
   fetchStorefrontStats, fetchMyOrders, fetchMyListings, getCurrentStorefront,
-  type MyListing,
+  fetchMyListingById, type MyListing,
 } from "../storefront-actions"
+import { ProductEditDialog } from "./my-products-section"
 
 const STATUS_STYLE: Record<string, string> = {
   pending:   "bg-amber-100 text-amber-700",
@@ -27,10 +29,18 @@ const STATUS_STYLE: Record<string, string> = {
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 const fmtM = (n: number) => n >= 1_000_000 ? `₮${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `₮${(n / 1000).toFixed(1)}K` : `₮${n}`
+const relTime = (d: string) => {
+  const diff = Date.now() - new Date(d).getTime()
+  if (diff < 60_000) return 'just now'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
+  return `${Math.floor(diff / 86_400_000)}d ago`
+}
 
 // order_items rows joined with orders
 type OrderItemRow = {
   uuid: string; order_uuid: string; quantity: number; line_total: number
+  snapshot_thumbnail_url: string
   snapshot_name: string; created_at: string
   orders: { uuid: string; status: string; grand_total: number; currency: string; created_at: string; user_uuid: string } | { uuid: string; status: string; grand_total: number; currency: string; created_at: string; user_uuid: string }[] | null
 }
@@ -42,6 +52,15 @@ export function DashboardHomeSection() {
   const [listings, setListings] = useState<MyListing[]>([])
   const [plan, setPlan] = useState<string | null>(null)
   const [storeName, setStoreName] = useState<string>("")
+  const [sfUuid, setSfUuid] = useState<string | null>(null)
+  const [stockEditItem, setStockEditItem] = useState<MyListing | null>(null)
+  const [stockEditOpen, setStockEditOpen] = useState(false)
+
+  const refreshOrders = useCallback(async () => {
+    const [s, o] = await Promise.all([fetchStorefrontStats(), fetchMyOrders()])
+    setStats(s)
+    setItems(o as OrderItemRow[])
+  }, [])
 
   useEffect(() => {
     (async () => {
@@ -55,11 +74,36 @@ export function DashboardHomeSection() {
         setListings(l)
         setPlan(sf?.membership_type ?? null)
         setStoreName(sf?.store_name ?? sf?.business_name ?? "Storefront")
+        setSfUuid(sf?.uuid ?? null)
       } finally {
         setLoading(false)
       }
     })()
   }, [])
+
+  useEffect(() => {
+    if (!sfUuid) return
+    const supabase = createClient()
+    
+    const channel = supabase
+      .channel(`dashboard-orders-${sfUuid}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'order_items' },
+        () => { refreshOrders() },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'orders' },
+        () => { refreshOrders() },
+      )
+      .subscribe((status) => {
+        console.log('Realtime status:', status)
+      })
+    return () => { supabase.removeChannel(channel) }
+  }, [sfUuid, refreshOrders])
+
+  
 
   const weekly = useMemo(() => {
     const buckets = DAYS.map(d => ({ day: d, orders: 0 }))
@@ -67,31 +111,33 @@ export function DashboardHomeSection() {
     const weekAgo = now - 7 * 864e5
     const seen = new Set<string>()
     for (const it of items) {
-      const ord = Array.isArray(it.orders) ? it.orders[0] : it.orders
-      if (!ord) continue
-      if (seen.has(ord.uuid)) continue
-      seen.add(ord.uuid)
-      const t = new Date(ord.created_at).getTime()
+      if (!it) continue
+      if (seen.has(it.uuid)) continue
+      seen.add(it.uuid)
+      const t = new Date(it.created_at).getTime()
       if (t < weekAgo) continue
-      buckets[new Date(ord.created_at).getDay()].orders += 1
+      buckets[new Date(it.created_at).getDay()].orders += 1
     }
     return buckets
   }, [items])
 
   const recentOrders = useMemo(() => {
-    const map = new Map<string, { id: string; amount: number; status: string; created_at: string }>()
+    const map = new Map<string, { id: string; amount: number; status: string; created_at: string; snapshot_thumbnail_url: string }>()
     for (const it of items) {
-      const ord = Array.isArray(it.orders) ? it.orders[0] : it.orders
-      if (!ord) continue
-      if (!map.has(ord.uuid)) {
-        map.set(ord.uuid, { id: ord.uuid, amount: 0, status: ord.status, created_at: ord.created_at })
+      if (!it) continue
+      const orderData = Array.isArray(it.orders) ? it.orders[0] : it.orders;
+      const status = orderData?.status;
+      const snapshot_thumbnail_url = it.snapshot_thumbnail_url;
+      if (!map.has(it.uuid)) {
+        map.set(it.uuid, { id: it.uuid, amount: 0, status: status || '', created_at: it.created_at, snapshot_thumbnail_url: snapshot_thumbnail_url || '' })
       }
-      map.get(ord.uuid)!.amount += Number(it.line_total || 0)
+      map.get(it.uuid)!.amount += Number(it.line_total || 0)
     }
     return Array.from(map.values())
       .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
       .slice(0, 5)
   }, [items])
+
 
   const lowStock = useMemo(
     () => listings.filter(l => l.stock_quantity <= 5).sort((a, b) => a.stock_quantity - b.stock_quantity).slice(0, 5),
@@ -112,6 +158,7 @@ export function DashboardHomeSection() {
   ]
 
   return (
+    <>
     <div className="space-y-5">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {KPIS.map(({ label, value, Icon, from, to }) => (
@@ -203,14 +250,16 @@ export function DashboardHomeSection() {
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-semibold text-slate-700">Recent Orders</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-1">
+          <CardContent className="space-y-1 overflow-y-auto">
             {recentOrders.length === 0 && <p className="text-sm text-slate-400 py-6 text-center">No orders yet.</p>}
             {recentOrders.map(order => (
               <div key={order.id} className="flex items-center justify-between py-2.5 border-b last:border-0 hover:bg-slate-50 rounded-lg px-2 -mx-2 transition-colors">
                 <div className="flex items-center gap-3">
-                  <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center shrink-0">
-                    <ShoppingCart className="h-4 w-4 text-slate-400" />
-                  </div>
+                 <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center shrink-0 overflow-hidden">
+                      {order.snapshot_thumbnail_url
+                        ? <img src={order.snapshot_thumbnail_url} alt="" className="h-full w-full object-cover" />
+                        : <Package className="h-3.5 w-3.5 text-slate-400" />}
+                    </div>
                   <div>
                     <p className="text-sm font-semibold text-slate-700">#{order.id.slice(0, 8).toUpperCase()}</p>
                     <p className="text-xs text-slate-500">{new Date(order.created_at).toLocaleDateString()}</p>
@@ -235,22 +284,58 @@ export function DashboardHomeSection() {
               <Badge className="ml-auto bg-amber-500 text-white border-0 text-[10px] h-4 px-1.5 font-bold">{lowStock.length}</Badge>
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-1">
+          <CardContent className="space-y-0 px-3">
             {lowStock.length === 0 && <p className="text-sm text-slate-400 py-6 text-center">All stock healthy.</p>}
             {lowStock.map(item => (
-              <div key={item.listing_uuid} className="flex items-center justify-between py-2.5 border-b border-amber-100 last:border-0">
-                <div className="min-w-0 mr-2">
-                  <p className="text-xs font-semibold text-slate-700 leading-tight truncate">{item.name}</p>
-                  <p className="text-[10px] text-slate-500 mt-0.5 truncate">{item.category_path_string ?? "—"}</p>
+              <div key={item.listing_uuid} className="flex items-center gap-2.5 py-2.5 border-b border-amber-100 last:border-0">
+                <div className="h-9 w-9 rounded-lg bg-amber-100 shrink-0 overflow-hidden flex items-center justify-center">
+                  {item.thumbnail_url
+                    ? <img src={item.thumbnail_url} alt="" className="h-full w-full object-cover" />
+                    : <Package className="h-4 w-4 text-amber-400" />}
                 </div>
-                <Badge className={`shrink-0 border-0 text-[10px] font-bold ${item.stock_quantity === 0 ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-700"}`}>
-                  {item.stock_quantity} left
-                </Badge>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-slate-700 leading-tight truncate">{item.name}</p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {item.category_path_string ?? '—'}
+                    {item.updated_at && <span className="text-slate-300"> · {relTime(item.updated_at)}</span>}
+                  </p>
+                </div>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <Badge className={`border-0 text-[10px] font-bold ${item.stock_quantity === 0 ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
+                    {item.stock_quantity} left
+                  </Badge>
+                  <button
+                    type="button"
+                    className="text-slate-300 hover:text-violet-600 transition-colors"
+                    onClick={() => { setStockEditItem(item); setStockEditOpen(true) }}
+                    title="Edit product"
+                  >
+                    <Edit2 className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
             ))}
           </CardContent>
         </Card>
       </div>
     </div>
+
+    {stockEditItem && (
+      <ProductEditDialog
+        product={stockEditItem ?? undefined}
+        open={stockEditOpen}
+        onOpenChange={(open) => {
+          setStockEditOpen(open)
+          if (!open) setStockEditItem(null)
+        }}
+        onUpdateProduct={async (updated) => {
+          const refreshed = await fetchMyListingById(updated.product_uuid)
+          if (refreshed) {
+            setListings(prev => prev.map(l => l.product_uuid === updated.product_uuid ? (refreshed as MyListing) : l))
+          }
+        }}
+      />
+    )}
+    </>
   )
 }

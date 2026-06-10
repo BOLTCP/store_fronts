@@ -1008,6 +1008,7 @@ export type Database = {
           name: string | null
           notifications_enabled: boolean
           password: string
+          pfp_url: string | null
           phone_number: string | null
           registry_number: string | null
           surname: string | null
@@ -1026,6 +1027,7 @@ export type Database = {
           name?: string | null
           notifications_enabled?: boolean
           password: string
+          pfp_url?: string | null
           phone_number?: string | null
           registry_number?: string | null
           surname?: string | null
@@ -1044,6 +1046,7 @@ export type Database = {
           name?: string | null
           notifications_enabled?: boolean
           password?: string
+          pfp_url?: string | null
           phone_number?: string | null
           registry_number?: string | null
           surname?: string | null
@@ -1183,46 +1186,70 @@ export type Database = {
       }
       store_front: {
         Row: {
+          banner_url: string | null
           business_name: string | null
           contact: string | null
           created_at: string
+          description: string | null
           docs: string | null
+          email: string | null
+          images_url: string[] | null
+          intro_video_url: string | null
+          is_featured: boolean
           membership_type:
             | Database["public"]["Enums"]["store_front_membership_types"]
             | null
           slug: string | null
           status: Database["public"]["Enums"]["storefront_status"]
           store_name: string | null
+          tagline: string | null
           thumbnail_url: string | null
           uuid: string
+          website_url: string | null
         }
         Insert: {
+          banner_url?: string | null
           business_name?: string | null
           contact?: string | null
           created_at?: string
+          description?: string | null
           docs?: string | null
+          email?: string | null
+          images_url?: string[] | null
+          intro_video_url?: string | null
+          is_featured?: boolean
           membership_type?:
             | Database["public"]["Enums"]["store_front_membership_types"]
             | null
           slug?: string | null
           status?: Database["public"]["Enums"]["storefront_status"]
           store_name?: string | null
+          tagline?: string | null
           thumbnail_url?: string | null
           uuid?: string
+          website_url?: string | null
         }
         Update: {
+          banner_url?: string | null
           business_name?: string | null
           contact?: string | null
           created_at?: string
+          description?: string | null
           docs?: string | null
+          email?: string | null
+          images_url?: string[] | null
+          intro_video_url?: string | null
+          is_featured?: boolean
           membership_type?:
             | Database["public"]["Enums"]["store_front_membership_types"]
             | null
           slug?: string | null
           status?: Database["public"]["Enums"]["storefront_status"]
           store_name?: string | null
+          tagline?: string | null
           thumbnail_url?: string | null
           uuid?: string
+          website_url?: string | null
         }
         Relationships: []
       }

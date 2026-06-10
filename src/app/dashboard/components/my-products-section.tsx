@@ -124,7 +124,6 @@ export function MyProductsSection({
     if (refetchProduct) {
       const refreshedListing = async () => {
         const listing = await fetchMyListingById(refetchProduct.product_uuid)
-        console.log(listing)
         setListings(prev => prev.map(p => p.product_uuid === refetchProduct?.product_uuid ? (listing as MyListing) : p))
       }
       refreshedListing()
@@ -1172,7 +1171,6 @@ function AddProductDialog({
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <Label className="text-xs text-muted-foreground">Category *</Label>
-                  {catString && (
                     <div className="flex rounded-full border border-blue-200 overflow-hidden text-[11px]">
                       <button
                         type="button"
@@ -1181,7 +1179,7 @@ function AddProductDialog({
                           !changeOrAddCat ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 hover:bg-blue-50'
                         }`}
                       >
-                        {catString.cat_name}
+                        {catString?.cat_name ?? 'Select storefront category'}
                       </button>
                       <button
                         type="button"
@@ -1190,23 +1188,34 @@ function AddProductDialog({
                           changeOrAddCat ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 hover:bg-blue-50'
                         }`}
                       >
-                        Change
+                        Platform category
                       </button>
                     </div>
-                  )}
                 </div>
-                {!changeOrAddCat && catString ? (
-                  <p className="text-xs text-muted-foreground font-mono truncate px-1">
-                    {catString.path_string ?? catString.cat_name}
-                  </p>
+                {!changeOrAddCat ? (
+                  catString ? (
+                    <p className="text-xs text-muted-foreground font-mono truncate px-1">
+                      {catString.path_string ?? catString.cat_name}
+                    </p>
+                  ) : (
+                    <Select value={category ?? ""} onValueChange={setCategory}>
+                      <SelectTrigger><SelectValue placeholder="Select storefront category" /></SelectTrigger>
+                      <SelectContent className="max-h-72">
+                        {cats.filter(c => c.category_source === 'storefront').map(c => (
+                          <SelectItem key={c.uuid} value={c.uuid}>
+                            {c.path_string ?? c.cat_name} 🏪
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )
                 ) : (
                   <Select value={category ?? ""} onValueChange={setCategory}>
-                    <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
+                    <SelectTrigger><SelectValue placeholder="Select platform category" /></SelectTrigger>
                     <SelectContent className="max-h-72">
-                      {cats.filter(c => c.category_source === 'storefront' || (c.level ?? 0) >= 2).map(c => (
+                      {cats.filter(c => (c.level ?? 0) >= 2).map(c => (
                         <SelectItem key={c.uuid} value={c.uuid}>
                           {c.path_string ?? c.cat_name}
-                          {c.category_source === 'storefront' ? ' 🏪' : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>

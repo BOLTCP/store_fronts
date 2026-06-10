@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useState, useTransition } from "react"
+import { useEffect, useRef, useState, useTransition } from "react"
 import { Badge } from "@/components/ui/badge"
-import { getCurrentStorefront, updateStorefrontProfile } from "../storefront-actions"
+import { getCurrentStorefront, updateStorefrontProfile, uploadStorefrontAsset } from "../storefront-actions"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -15,7 +15,8 @@ import {
 } from "@/components/ui/dialog"
 import {
   Store, Globe, Phone, Mail, CreditCard, MapPin, Bell,
-  Crown, Zap, AlertTriangle, Check, Shield,
+  Crown, Zap, AlertTriangle, Check, Shield, Camera, Video,
+  Loader2, Image as ImageIcon, Link as LinkIcon, Sparkles,
 } from "lucide-react"
 
 const PAYMENT_METHODS = ["QPay", "SocialPay", "Golomt Pay", "Card (Visa / Mastercard)", "Cash on Delivery"]
@@ -25,16 +26,34 @@ const SHIPPING_ZONES = [
   { id: "z3", name: "International",      desc: "7–21 business days" },
 ]
 
+function getYouTubeId(url: string): string | null {
+  const m = url.match(/(?:v=|youtu\.be\/)([A-Za-z0-9_-]{11})/)
+  return m ? m[1] : null
+}
+
+function getVimeoId(url: string): string | null {
+  const m = url.match(/vimeo\.com\/(\d+)/)
+  return m ? m[1] : null
+}
+
 export function SettingsSection() {
-  const [storeName, setStoreName] = useState("")
-  const [email, setEmail] = useState("")
-  const [phone, setPhone] = useState("")
-  const [website, setWebsite] = useState("")
-  const [description, setDescription] = useState("")
-  const [logoUrl, setLogoUrl] = useState("")
-  const [businessName, setBusinessName] = useState("")
-  const [saved, setSaved] = useState(false)
-  const [pending, startTransition] = useTransition()
+  const [storeName, setStoreName]         = useState("")
+  const [businessName, setBusinessName]   = useState("")
+  const [email, setEmail]                 = useState("")
+  const [phone, setPhone]                 = useState("")
+  const [website, setWebsite]             = useState("")
+  const [tagline, setTagline]             = useState("")
+  const [description, setDescription]     = useState("")
+  const [thumbnailUrl, setThumbnailUrl]   = useState("")
+  const [bannerUrl, setBannerUrl]         = useState("")
+  const [introVideoUrl, setIntroVideoUrl] = useState("")
+  const [saved, setSaved]                 = useState(false)
+  const [saveError, setSaveError]         = useState<string | null>(null)
+  const [pending, startTransition]        = useTransition()
+  const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const [uploadingBanner, setUploadingBanner] = useState(false)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
+  const bannerInputRef  = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     (async () => {
@@ -43,20 +62,52 @@ export function SettingsSection() {
       setStoreName(sf.store_name ?? "")
       setBusinessName(sf.business_name ?? "")
       setPhone(sf.contact ?? "")
-      setLogoUrl(sf.thumbnail_url ?? "")
+      setEmail(sf.email ?? "")
+      setWebsite(sf.website_url ?? "")
+      setTagline(sf.tagline ?? "")
+      setDescription(sf.description ?? "")
+      setThumbnailUrl(sf.thumbnail_url ?? "")
+      setBannerUrl(sf.banner_url ?? "")
+      setIntroVideoUrl(sf.intro_video_url ?? "")
     })()
   }, [])
 
+  const handleFileUpload = async (file: File, assetType: "pfp" | "banner") => {
+    const setUploading = assetType === "pfp" ? setUploadingAvatar : setUploadingBanner
+    setUploading(true)
+    try {
+      const fd = new FormData()
+      fd.set("file", file)
+      fd.set("asset_type", assetType)
+      const { url } = await uploadStorefrontAsset(fd)
+      if (assetType === "pfp") setThumbnailUrl(url)
+      else setBannerUrl(url)
+    } finally {
+      setUploading(false)
+    }
+  }
+
   const saveProfile = () =>
     startTransition(async () => {
-      const fd = new FormData()
-      fd.set("store_name", storeName)
-      fd.set("business_name", businessName)
-      fd.set("contact", phone)
-      fd.set("thumbnail_url", logoUrl)
-      await updateStorefrontProfile(fd)
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2500)
+      setSaveError(null)
+      try {
+        const fd = new FormData()
+        fd.set("store_name",      storeName)
+        fd.set("business_name",   businessName)
+        fd.set("contact",         phone)
+        fd.set("email",           email)
+        fd.set("website_url",     website)
+        fd.set("thumbnail_url",   thumbnailUrl)
+        fd.set("banner_url",      bannerUrl)
+        fd.set("tagline",         tagline)
+        fd.set("description",     description)
+        fd.set("intro_video_url", introVideoUrl)
+        await updateStorefrontProfile(fd)
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2500)
+      } catch (e) {
+        setSaveError(e instanceof Error ? e.message : 'Save failed')
+      }
     })
 
   const [payments, setPayments] = useState<Record<string, boolean>>({
@@ -77,7 +128,11 @@ export function SettingsSection() {
   })
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
-  const [deleteConfirm, setDeleteConfirm] = useState("")
+  const [deleteConfirm, setDeleteConfirm]       = useState("")
+
+  const ytId     = introVideoUrl ? getYouTubeId(introVideoUrl) : null
+  const vimeoId  = introVideoUrl ? getVimeoId(introVideoUrl) : null
+  const isVideoUrl = !!introVideoUrl
 
   return (
     <div className="max-w-3xl">
@@ -91,36 +146,136 @@ export function SettingsSection() {
 
         {/* ── Profile Tab ── */}
         <TabsContent value="profile" className="space-y-5">
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
-                <Store className="h-4 w-4 text-indigo-500" /> Store Profile
-              </CardTitle>
-              <CardDescription className="text-xs">Your public-facing storefront identity.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+
+          {/* ── Branding Hero Card ── */}
+          <Card className="overflow-hidden border-0 shadow-md">
+            {/* Banner */}
+            <div className="relative h-44">
+              {bannerUrl
+                ? <img src={bannerUrl} alt="Store banner" className="absolute inset-0 w-full h-full object-cover" />
+                : <div className="absolute inset-0 bg-gradient-to-br from-indigo-400 via-violet-500 to-purple-600" />
+              }
+              <div className="absolute inset-0 bg-black/25" />
+
+              <button
+                type="button"
+                onClick={() => bannerInputRef.current?.click()}
+                className="absolute top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/40 hover:bg-black/60 text-white text-xs font-medium transition-colors backdrop-blur-sm"
+                title="Change banner"
+              >
+                {uploadingBanner
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <ImageIcon className="h-3.5 w-3.5" />
+                }
+                {uploadingBanner ? "Uploading…" : "Change Banner"}
+              </button>
+              <input
+                ref={bannerInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) handleFileUpload(f, "banner") }}
+              />
+
+              {/* Avatar */}
+              <div className="absolute -bottom-10 left-5">
+                <div className="relative h-20 w-20">
+                  <div className="h-20 w-20 rounded-2xl border-4 border-white shadow-xl overflow-hidden bg-gradient-to-br from-indigo-100 to-violet-100 flex items-center justify-center">
+                    {thumbnailUrl
+                      ? <img src={thumbnailUrl} alt="Store logo" className="h-full w-full object-cover" />
+                      : <Store className="h-8 w-8 text-indigo-300" />
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full bg-indigo-500 hover:bg-violet-600 flex items-center justify-center text-white shadow-md transition-colors"
+                    title="Change logo"
+                  >
+                    {uploadingAvatar
+                      ? <Loader2 className="h-3 w-3 animate-spin" />
+                      : <Camera className="h-3 w-3" />
+                    }
+                  </button>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) handleFileUpload(f, "pfp") }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Identity fields */}
+            <CardContent className="pt-14 pb-5 space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <Label className="text-xs text-muted-foreground">Store Name *</Label>
-                  <Input value={storeName} onChange={e => setStoreName(e.target.value)} />
+                  <Input value={storeName} onChange={e => setStoreName(e.target.value)} placeholder="My Awesome Store" />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">Business Name</Label>
+                  <Label className="text-xs text-muted-foreground">Business / Legal Name</Label>
                   <Input value={businessName} onChange={e => setBusinessName(e.target.value)} placeholder="Registered business name" />
                 </div>
               </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground flex items-center gap-1">
+                  <Sparkles className="h-3 w-3 text-amber-400" /> Slogan / Tagline
+                </Label>
+                <Input
+                  value={tagline}
+                  onChange={e => setTagline(e.target.value)}
+                  placeholder="e.g. Quality you can trust, delivered fast"
+                  maxLength={120}
+                />
+                <p className="text-[11px] text-slate-400 text-right">{tagline.length}/120</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ── About ── */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
+                <Store className="h-4 w-4 text-indigo-500" /> About Your Store
+              </CardTitle>
+              <CardDescription className="text-xs">Shown on your public storefront page to customers.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Textarea
+                value={description}
+                onChange={e => setDescription(e.target.value)}
+                rows={4}
+                placeholder="Tell customers what makes your store special — your story, what you sell, your values…"
+                maxLength={500}
+              />
+              <p className="text-[11px] text-slate-400 text-right mt-1">{description.length}/500</p>
+            </CardContent>
+          </Card>
+
+          {/* ── Contact ── */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
+                <Phone className="h-4 w-4 text-indigo-500" /> Contact Information
+              </CardTitle>
+              <CardDescription className="text-xs">How customers and the platform can reach you.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <Label className="text-xs text-muted-foreground flex items-center gap-1">
                     <Mail className="h-3 w-3" /> Contact Email
                   </Label>
-                  <Input type="email" value={email} onChange={e => setEmail(e.target.value)} />
+                  <Input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="store@example.com" />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs text-muted-foreground flex items-center gap-1">
                     <Phone className="h-3 w-3" /> Phone Number
                   </Label>
-                  <Input value={phone} onChange={e => setPhone(e.target.value)} />
+                  <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+976 …" />
                 </div>
               </div>
               <div className="space-y-1">
@@ -129,27 +284,73 @@ export function SettingsSection() {
                 </Label>
                 <Input value={website} onChange={e => setWebsite(e.target.value)} placeholder="https://" />
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Store Description</Label>
-                <Textarea
-                  value={description}
-                  onChange={e => setDescription(e.target.value)}
-                  rows={3}
-                  placeholder="Tell customers what you sell…"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Logo URL</Label>
-                <Input value={logoUrl} onChange={e => setLogoUrl(e.target.value)} placeholder="https://cdn.techbazaar.mn/logo.png" />
-              </div>
-              <div className="flex justify-end items-center gap-3 pt-2">
-                {saved && <span className="text-xs text-emerald-600 font-medium">Saved ✓</span>}
-                <Button onClick={saveProfile} disabled={pending} className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600 shadow-md">
-                  {pending ? "Saving…" : "Save Profile"}
-                </Button>
-              </div>
             </CardContent>
           </Card>
+
+          {/* ── Intro Video ── */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-700">
+                <Video className="h-4 w-4 text-indigo-500" /> Intro Video
+              </CardTitle>
+              <CardDescription className="text-xs">
+                A short clip introducing your store. Paste a YouTube, Vimeo, or direct MP4 link.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground flex items-center gap-1">
+                  <LinkIcon className="h-3 w-3" /> Video URL
+                </Label>
+                <Input
+                  value={introVideoUrl}
+                  onChange={e => setIntroVideoUrl(e.target.value)}
+                  placeholder="https://youtube.com/watch?v=… or https://…/video.mp4"
+                />
+              </div>
+              {isVideoUrl && (
+                <div className="rounded-xl overflow-hidden bg-black aspect-video shadow-md">
+                  {ytId ? (
+                    <iframe
+                      src={`https://www.youtube.com/embed/${ytId}`}
+                      className="w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : vimeoId ? (
+                    <iframe
+                      src={`https://player.vimeo.com/video/${vimeoId}`}
+                      className="w-full h-full"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video src={introVideoUrl} controls className="w-full h-full" />
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* ── Save ── */}
+          <div className="flex justify-end items-center gap-3 pb-2">
+            {saved && (
+              <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
+                <Check className="h-3 w-3" /> Saved!
+              </span>
+            )}
+            {saveError && (
+              <span className="text-xs text-red-600 font-medium flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" /> {saveError}
+              </span>
+            )}
+            <Button
+              onClick={saveProfile}
+              disabled={pending || uploadingAvatar || uploadingBanner}
+              className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0 hover:from-indigo-600 hover:to-violet-600 shadow-md"
+            >
+              {pending ? <><Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />Saving…</> : "Save Profile"}
+            </Button>
+          </div>
         </TabsContent>
 
         {/* ── Commerce Tab ── */}
