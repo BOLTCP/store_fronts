@@ -34,7 +34,31 @@ export async function login(formData: FormData) {
     }
   )
 
-  await supabase.auth.signInWithPassword({ email, password })
+  const user = await supabase.auth.signInWithPassword({ email, password })
 
-  redirect('/dashboard')
+  if (user.error) {
+    console.error('Auth error:', user.error)
+    throw new Error(user.error.message)
+  }
+
+  const profile = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('uuid', user.data.user?.id)
+    .single()
+
+
+  if (profile.error) {
+    console.error('Profile fetch error:', profile.error)
+    throw new Error('Profile not found')
+  }
+
+  const accountType = profile.data?.account_type
+
+  if (accountType === 'store_front_member') {
+    redirect('/dashboard')
+  } else {
+    redirect('/register')
+  }
+
 }

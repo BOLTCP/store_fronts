@@ -127,8 +127,9 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
   const fetchData = useCallback(async () => {
     const supabase = createClient()
     const user = await supabase.auth.getUser();
+    let storeData;
     try {
-      const storeData = await supabase.from("storefront_members").select("*").eq("user_uuid", user.data.user?.id).single();
+      storeData = await supabase.from("storefront_members").select("*").eq("user_uuid", user.data.user?.id).single();
       setStore(storeData.data);
       const grantsData = await supabase.from("storefront_pim_grants").select("*").eq("storefront_uuid", storeData.data?.storefront_uuid).single();
       setGrants(grantsData.data as StorefrontPimGrant || {});
@@ -138,11 +139,11 @@ export function MyCatalogueSection({ onSelectCategory }: { onSelectCategory?: (u
     }
 
     const [catRes, globalCatRes, brandRes, linkRes, prodRes] = await Promise.all([
-      supabase.from("storefront_categories").select(`*, categories(*)`).order("path"),
+      supabase.from("storefront_categories").select(`*, categories(*)`).eq('created_by_storefront_uuid', storeData.data?.storefront_uuid).order("path"),
       supabase.from("categories").select("*").order("path"),
       supabase.from("brands").select("uuid, brand_name, slug, logo_url").order("brand_name"),
       supabase.from("storefront_brand_categories").select("brand_id, category_id"),
-      supabase.from("products").select("category_path"),
+      supabase.from("products").select("category_path").eq('created_by_storefront_uuid', storeData.data?.storefront_uuid),
     ]);
     
     const catsWithGlobalUuid = catRes.data?.filter((cat) => cat.global_categories_uuid ? cat.categories : null)

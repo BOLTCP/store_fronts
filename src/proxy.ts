@@ -67,16 +67,26 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
-  // If user is authenticated and on login/register pages, redirect to dashboard
+  // If user is authenticated and on login/register pages, check account_type
   if (
     user &&
     (request.nextUrl.pathname.startsWith('/login') ||
      request.nextUrl.pathname.startsWith('/register') ||
      request.nextUrl.pathname === '/')
   ) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/dashboard'
-    return NextResponse.redirect(url)
+    // Fetch profile to check account_type
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('account_type')
+      .eq('uuid', user.sub)
+      .single()
+
+    if (profile?.account_type === 'store_front_member') {
+      const url = request.nextUrl.clone()
+      url.pathname = '/dashboard'
+      return NextResponse.redirect(url)
+    }
+    // platform_member stays on login/register (they shouldn't access storefront dashboard)
   }
 
   return supabaseResponse
